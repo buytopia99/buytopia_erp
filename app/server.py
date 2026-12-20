@@ -889,9 +889,9 @@ def gemini_models():
 
 PARSE_SCHEMA = {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
     "name": {"type": "STRING"}, "address": {"type": "STRING"}, "pincode": {"type": "STRING"}, "mobile": {"type": "STRING"},
-    "payment_method": {"type": "STRING", "enum": ["COD", "PREPAID"]}, "amount": {"type": "NUMBER", "nullable": True},
+    "payment_method": {"type": "STRING", "enum": ["COD", "PREPAID"], "nullable": True}, "amount": {"type": "NUMBER", "nullable": True},
     "product_id": {"type": "INTEGER", "nullable": True}, "qty": {"type": "INTEGER", "nullable": True}},
-    "required": ["name", "mobile", "payment_method"]}}
+    "required": ["name", "mobile"]}}
 
 
 def parse_with_gemini(text, products):
@@ -900,10 +900,10 @@ def parse_with_gemini(text, products):
               "sender names and chat noise; a customer is usually separated by a blank line but may not be).\n"
               "Fields: name; address (house, street, area, post office, district - everything except name, PIN, mobile, payment); "
               "pincode (6 digits, as text); mobile (10-digit Indian mobile, digits only, no +91 or 0); "
-              "payment_method: COD or PREPAID (default COD unless the message says prepaid/paid/gpay/paid already); "
+              "payment_method: COD only if the message says COD / cash on delivery; PREPAID only if it says prepaid / paid / gpay / already paid; otherwise null (do NOT assume); "
               "amount: the COD amount in rupees if stated, else null; "
               "product_id: only if the message clearly names one of the products listed below, else null; qty: quantity if stated, else null.\n"
-              "Never invent values. If a field is missing use an empty string (or null for numbers).\n\nProducts:\n" + plist +
+              "Include ONLY what is actually written in the message. Never guess, infer or invent anything. If a field is not written, use an empty string (or null for numbers/payment_method).\n\nProducts:\n" + plist +
               "\n\nMessages:\n" + text)
     import time
     import urllib.error
@@ -939,11 +939,12 @@ def parse_locally(text):
         mob = re.findall(r"(?<!\d)(?:\+?91|0)?([6-9]\d{9})(?!\d)", joined)
         pin = re.findall(r"(?<!\d)(\d{6})(?!\d)", joined)
         amt = re.search(r"(?:cod|rs\.?|₹|amount)\D{0,4}(\d{2,6})", joined, re.I)
-        prepaid = bool(re.search(r"prepaid|paid|gpay|upi", joined, re.I)) and not re.search(r"\bcod\b", joined, re.I)
+        is_cod = bool(re.search(r"\bcod\b|cash on delivery", joined, re.I))
+        prepaid = bool(re.search(r"prepaid|paid|gpay|upi", joined, re.I)) and not is_cod
         body = [l for l in lines if not (mob and mob[0] in squash(l)) and not re.fullmatch(r"(?i)\s*(cod.*|prepaid.*)", l)
                 and not re.fullmatch(r"\D*\d{6}\D*", l)]
         res.append({"name": body[0] if body else "", "address": ", ".join(body[1:]), "pincode": pin[0] if pin else "",
-                    "mobile": mob[0] if mob else "", "payment_method": "PREPAID" if prepaid else "COD",
+                    "mobile": mob[0] if mob else "", "payment_method": "PREPAID" if prepaid else ("COD" if is_cod else ""),
                     "amount": float(amt.group(1)) if amt and not prepaid else None, "product_id": None, "qty": None})
     return res
 
@@ -960,7 +961,8 @@ def normalize_rows(db, parsed, products):
         mobile = re.sub(r"\D", "", str(r.get("mobile") or ""))[-10:]
         alt = re.sub(r"\D", "", str(r.get("alt_mobile") or ""))[-10:]
         pin = re.sub(r"\D", "", str(r.get("pincode") or ""))[:6]
-        pay = "PREPAID" if str(r.get("payment_method", "")).upper().replace(" ", "").startswith("PRE") else "COD"
+        pay_text = str(r.get("payment_method") or "").upper().replace(" ", "")
+        pay = "PREPAID" if pay_text.startswith("PRE") else "COD" if pay_text.startswith("COD") else ""
         amt = r.get("amount")
         amt = to_num(amt, None) if amt not in (None, "") else None
         pid = r.get("product_id") if r.get("product_id") in valid_products else None
@@ -975,6 +977,12 @@ def normalize_rows(db, parsed, products):
         service_id = services.get(svc_text) if svc_text else None
         if not str(r.get("name") or "").strip():
             flags.append("name missing")
+        if not pay:
+            flags.append("payment not stated")
+        if pid is None and not text:
+            flags.append("product not stated")
+        if not (int(to_num(r.get("qty"), 0)) or 0):
+            flags.append("qty not stated")
         if not re.fullmatch(r"[6-9]\d{9}", mobile):
             flags.append("mobile invalid")
         if len(pin) != 6:
@@ -1033,6 +1041,11 @@ def orders_bulk(db, params, q, body):
     created = []
     for i, o in enumerate(items, start=1):
         try:
+            if o.get("payment_method") not in ("COD", "PREPAID"):
+                raise ApiError("payment type (COD / PREPAID) is required")
+            for it in o.get("items") or []:
+                if not it.get("product_id") or not int(to_num(it.get("qty"), 0)):
+                    raise ApiError("product and qty are required")
             created.append(order_create(db, {}, {}, o))
         except ApiError as e:
             raise ApiError(f"row {i}: {e}")
