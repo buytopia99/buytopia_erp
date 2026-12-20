@@ -865,21 +865,26 @@ def gemini_call(path, payload=None):
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, method="POST" if data else "GET",
                                  headers={"x-goog-api-key": GEMINI["key"], "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=60, context=SSL_CONTEXT) as resp:
+    with urllib.request.urlopen(req, timeout=30, context=SSL_CONTEXT) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def gemini_model():
-    if GEMINI["model"]:
-        return GEMINI["model"]
+def gemini_models():
+    """Flash models to try, newest first (a configured gemini_model goes first)."""
+    if GEMINI.get("list"):
+        return GEMINI["list"]
     models = gemini_call("models?pageSize=200").get("models", [])
     ok = [m["name"].split("/")[-1] for m in models if "generateContent" in m.get("supportedGenerationMethods", [])]
-    flash = [m for m in ok if "flash" in m and not any(x in m for x in ("lite", "image", "tts", "live", "audio", "thinking", "exp", "preview"))]
+    flash = [m for m in ok if "flash" in m and not any(x in m for x in ("lite", "image", "tts", "live", "audio", "omni", "thinking", "exp", "preview", "latest"))]
     flash.sort(key=lambda m: [int(x) if x.isdigit() else 0 for x in re.findall(r"\d+", m)], reverse=True)
-    GEMINI["model"] = (flash or ok or [None])[0]
-    if not GEMINI["model"]:
+    lite = [m for m in ok if "flash-lite" in m and not any(x in m for x in ("image", "tts", "live", "audio", "omni", "preview", "latest"))]
+    lite.sort(key=lambda m: [int(x) if x.isdigit() else 0 for x in re.findall(r"\d+", m)], reverse=True)
+    # lite models answer in ~2 s and are plenty for text extraction; full flash models are slower / often busy
+    order = ([GEMINI["model"]] if GEMINI["model"] else []) + lite[:1] + flash[:2]
+    GEMINI["list"] = list(dict.fromkeys(order))
+    if not GEMINI["list"]:
         raise ApiError("no Gemini model available for this key", 502)
-    return GEMINI["model"]
+    return GEMINI["list"]
 
 
 PARSE_SCHEMA = {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
@@ -900,9 +905,25 @@ def parse_with_gemini(text, products):
               "product_id: only if the message clearly names one of the products listed below, else null; qty: quantity if stated, else null.\n"
               "Never invent values. If a field is missing use an empty string (or null for numbers).\n\nProducts:\n" + plist +
               "\n\nMessages:\n" + text)
-    out = gemini_call(f"models/{gemini_model()}:generateContent", {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0, "responseMimeType": "application/json", "responseSchema": PARSE_SCHEMA}})
+    import time
+    import urllib.error
+    body = {"contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0, "responseMimeType": "application/json", "responseSchema": PARSE_SCHEMA}}
+    out, last = None, None
+    for model in gemini_models():
+        for attempt in range(2):
+            try:
+                out = gemini_call(f"models/{model}:generateContent", body)
+                break
+            except urllib.error.HTTPError as e:
+                last = e
+                if e.code not in (429, 500, 503):
+                    break
+                time.sleep(1.5)
+        if out:
+            break
+    if not out:
+        raise last or RuntimeError("Gemini returned nothing")
     raw = out["candidates"][0]["content"]["parts"][0]["text"]
     return json.loads(raw)
 
