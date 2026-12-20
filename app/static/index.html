@@ -289,9 +289,28 @@ async function orderDetail(id){
      <select id="ns">${['new','packed','dispatched','delivered','cancelled'].map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select>
      <button class="b" onclick="setStatus(${o.order_id})">Update status</button>
      <button class="b o" onclick="returnForm(${o.order_id})">Record return</button>
-     <button class="b o" onclick="closeModal()">Close</button></div>`);
+     <button class="b o" onclick="closeModal()">Close</button>
+     <button class="b" style="background:#b3261e;color:#fff;margin-left:auto" onclick="deleteOrderForm(${o.order_id})">Delete order</button></div>`);
   });
 }
+async function deleteOrderForm(id){
+  await act(async()=>{
+    const o=await api('orders/'+id);
+    const total=o.lines.reduce((t,l)=>t+l.amount,0);
+    modal(`<h2 class="neg">Delete order ${esc(o.order_code)}?</h2>
+    <p><b>${esc(o.customer)}</b> · ${esc(o.mobile)} · ${inr(total)} · ${tag(o.status)}</p>
+    <p>This permanently removes:</p><ul>
+     <li>the order and its ${o.lines.length} product line(s)</li>
+     ${o.shipments.length?`<li>${o.shipments.length} tracking record(s): ${o.shipments.map(s=>esc(s.barcode)).join(', ')}</li>`:''}
+     ${o.returns.length?`<li>${o.returns.length} return record(s) linked to it</li>`:''}
+     <li>its stock movements, so the stock goes back as if the order never happened</li></ul>
+    <p class="mut">The customer stays. This cannot be undone. If the order was only cancelled or returned, use the status or return buttons instead so the history is kept.</p>
+    <label>Type the order code <b>${esc(o.order_code)}</b> to confirm</label>
+    <input id="del_c" autocomplete="off" oninput="del_b.disabled=this.value.trim()!=='${esc(o.order_code)}'">
+    <div class="bar" style="margin-top:12px"><button id="del_b" class="b" style="background:#b3261e;color:#fff" disabled onclick="doDeleteOrder(${id})">Delete permanently</button><button class="b o" onclick="orderDetail(${id})">Keep order</button></div>`);
+  });
+}
+async function doDeleteOrder(id){await act(async()=>{const r=await api(`orders/${id}/delete`,'POST',{confirm:val('del_c').trim()});closeModal();toast('Order '+r.deleted+' deleted');route()})}
 async function setStatus(id){await act(async()=>{await api('orders/'+id,'PATCH',{status:val('ns')});closeModal();toast('Status updated');route()})}
 async function returnForm(id){
   await act(async()=>{

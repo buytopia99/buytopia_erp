@@ -355,6 +355,26 @@ def order_update(db, params, q, body):
     return {"ok": True}
 
 
+@route("POST", r"/api/orders/(?P<id>\d+)/delete")
+def order_delete(db, params, q, body):
+    """Permanently remove an order with its lines, tracking, returns and the stock movements they caused."""
+    oid = int(params["id"])
+    o = one(db, "SELECT order_id, order_code FROM sales_order WHERE order_id=?", (oid,))
+    if not o:
+        raise ApiError("order not found", 404)
+    if body.get("confirm") != o["order_code"]:
+        raise ApiError("confirmation does not match the order code")
+    rets = [r["return_id"] for r in rows(db, "SELECT return_id FROM return_order WHERE order_id=?", (oid,))]
+    for rid in rets:
+        db.execute("DELETE FROM stock_movement WHERE ref_table='return_order' AND ref_id=?", (rid,))
+    db.execute("DELETE FROM return_order WHERE order_id=?", (oid,))
+    db.execute("DELETE FROM stock_movement WHERE ref_table='sales_order' AND ref_id=?", (oid,))
+    db.execute("DELETE FROM packing_scan WHERE order_id=?", (oid,))
+    db.execute("DELETE FROM shipment WHERE order_id=?", (oid,))
+    db.execute("DELETE FROM sales_order WHERE order_id=?", (oid,))
+    return {"deleted": o["order_code"], "returns_removed": len(rets)}
+
+
 @route("POST", r"/api/orders/(?P<id>\d+)/return")
 def order_return(db, params, q, body):
     o = one(db, "SELECT * FROM sales_order WHERE order_id=?", (params["id"],))

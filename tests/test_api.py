@@ -175,6 +175,17 @@ s, r = call("POST", "purchases/bulk", {"rows": [
 check("purchase bulk groups lines", s == 200 and len(r["created"]) == 1 and r["rows"] == 2, str(r))
 check("purchase bulk bad date", call("POST", "purchases/bulk", {"rows": [{"date": "nope", "product": "QA Product", "qty": "1", "unit_cost": "1"}]})[0] == 400)
 
+# ---------- delete order ----------
+sd = stock(5)
+s, od = call("POST", "orders", {"customer_name": "Del Test", "mobile": "9888888881", "payment_method": "COD", "items": [{"product_id": 5, "qty": 2}]})
+call("POST", "scan", {"barcode": "EL777000111IN", "order_code": od["order_code"]})
+call("POST", f"orders/{od['order_id']}/return", {"product_id": 5, "qty": 1, "return_amount": 100, "return_cost": 0})
+check("delete needs matching code", call("POST", f"orders/{od['order_id']}/delete", {"confirm": "nope"})[0] == 400)
+check("delete order", call("POST", f"orders/{od['order_id']}/delete", {"confirm": od["order_code"]})[0] == 200)
+check("delete restores stock", stock(5) == sd, f"{stock(5)} vs {sd}")
+check("deleted order gone", call("GET", f"orders/{od['order_id']}")[0] == 404)
+check("barcode reusable after delete", call("POST", "scan", {"barcode": "EL777000111IN"})[0] == 200)
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")
