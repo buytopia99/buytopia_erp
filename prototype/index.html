@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Buytopia ERP — Prototype</title>
+<style>
+  :root {
+    --navy: #1E3A6E;
+    --navy-dark: #142a52;
+    --gold: #C9A95C;
+    --gold-light: #F5EEDB;
+    --bg: #F7F8FB;
+    --card: #FFFFFF;
+    --text: #1B2433;
+    --muted: #6B7485;
+    --border: #E3E7EF;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); display: flex; min-height: 100vh; }
+
+  aside { width: 230px; background: var(--navy); color: #fff; display: flex; flex-direction: column; flex-shrink: 0; }
+  .brand { padding: 22px 20px; font-size: 22px; font-weight: 500; border-bottom: 1px solid rgba(255,255,255,.12); }
+  .brand span { color: var(--gold); }
+  nav { padding: 12px 0; overflow-y: auto; }
+  nav button { display: block; width: 100%; text-align: left; background: none; border: 0; color: #DCE3F0; padding: 11px 20px; font-size: 14px; cursor: pointer; border-left: 3px solid transparent; }
+  nav button:hover { background: var(--navy-dark); }
+  nav button.active { background: var(--navy-dark); color: #fff; border-left-color: var(--gold); }
+
+  main { flex: 1; min-width: 0; }
+  header { background: var(--card); border-bottom: 1px solid var(--border); padding: 16px 28px; display: flex; justify-content: space-between; align-items: center; }
+  header h1 { font-size: 20px; margin: 0; font-weight: 500; color: var(--navy); }
+  .badge { background: var(--gold-light); color: #7A5C1E; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--gold); }
+
+  section.page { display: none; padding: 24px 28px; }
+  section.page.active { display: block; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 20px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }
+  .card h3 { margin: 0 0 6px; font-size: 14px; font-weight: 500; color: var(--muted); }
+  .card .value { font-size: 24px; color: var(--navy); font-weight: 500; }
+  .card .note { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .card.gold { border-top: 3px solid var(--gold); }
+
+  h2 { font-size: 16px; font-weight: 500; color: var(--navy); margin: 22px 0 10px; }
+  .ops { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+  .op { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; font-size: 14px; }
+  .op strong { display: block; color: var(--navy); font-weight: 500; margin-bottom: 4px; }
+  .op span { color: var(--muted); font-size: 13px; }
+
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; font-size: 13px; }
+  th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+  th { background: var(--navy); color: #fff; font-weight: 500; }
+  tr:last-child td { border-bottom: 0; }
+  .btn { background: var(--navy); color: #fff; border: 0; border-radius: 6px; padding: 9px 16px; font-size: 13px; cursor: pointer; margin-bottom: 14px; }
+  .btn.gold { background: var(--gold); color: var(--navy-dark); }
+  .sample { font-size: 12px; color: var(--muted); margin-top: 8px; }
+</style>
+</head>
+<body>
+
+<aside>
+  <div class="brand">Buy<span>topia</span></div>
+  <nav>
+    <button class="active" data-page="dashboard">Dashboard</button>
+    <button data-page="sales">Sales</button>
+    <button data-page="customers">Customers</button>
+    <button data-page="products">Products</button>
+    <button data-page="purchase">Purchase</button>
+    <button data-page="dispatch">Packing and dispatch</button>
+    <button data-page="tracking">Tracking</button>
+    <button data-page="finance">Finance</button>
+    <button data-page="loans">Loans</button>
+    <button data-page="reports">Reports</button>
+    <button data-page="settings">Settings</button>
+  </nav>
+</aside>
+
+<main>
+  <header>
+    <h1 id="page-title">Dashboard</h1>
+    <span class="badge">Prototype — sample data</span>
+  </header>
+
+  <!-- Dashboard -->
+  <section class="page active" id="dashboard">
+    <div class="grid">
+      <div class="card gold"><h3>Orders today</h3><div class="value">—</div><div class="note">Sales module</div></div>
+      <div class="card gold"><h3>Pending COD</h3><div class="value">—</div><div class="note">Courier remittance due</div></div>
+      <div class="card gold"><h3>Low stock items</h3><div class="value">—</div><div class="note">Products module</div></div>
+      <div class="card gold"><h3>Account balance</h3><div class="value">—</div><div class="note">Finance module</div></div>
+      <div class="card gold"><h3>Loans outstanding</h3><div class="value">—</div><div class="note">Loans module</div></div>
+    </div>
+    <h2>Quick actions</h2>
+    <div class="ops">
+      <div class="op"><strong>New order</strong><span>Create a sales order</span></div>
+      <div class="op"><strong>Record purchase</strong><span>Add stock from a vendor</span></div>
+      <div class="op"><strong>Start packing</strong><span>Scan products and barcodes</span></div>
+      <div class="op"><strong>Add expense</strong><span>Record money out</span></div>
+    </div>
+    <p class="sample">Numbers are placeholders until the database is connected.</p>
+  </section>
+
+  <!-- Sales -->
+  <section class="page" id="sales">
+    <button class="btn">+ New order</button>
+    <table>
+      <thead><tr><th>Order</th><th>Customer</th><th>Product</th><th>Payment</th><th>Amount</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>ORD-000001</td><td>Sample customer</td><td>Sample product</td><td>COD</td><td>—</td><td>New</td></tr>
+      </tbody>
+    </table>
+    <h2>Operations</h2>
+    <div class="ops">
+      <div class="op"><strong>Create order</strong><span>Customer, address, products, payment</span></div>
+      <div class="op"><strong>Update status</strong><span>New, packed, dispatched, delivered, returned</span></div>
+      <div class="op"><strong>View bill</strong><span>Open or print the bill PDF</span></div>
+      <div class="op"><strong>Record return</strong><span>Return amount and cost</span></div>
+    </div>
+  </section>
+
+  <!-- Customers -->
+  <section class="page" id="customers">
+    <button class="btn">+ New customer</button>
+    <table>
+      <thead><tr><th>Code</th><th>Name</th><th>Mobile</th><th>City</th><th>Orders</th></tr></thead>
+      <tbody><tr><td>CUS-000001</td><td>Sample customer</td><td>—</td><td>—</td><td>—</td></tr></tbody>
+    </table>
+    <h2>Operations</h2>
+    <div class="ops">
+      <div class="op"><strong>Search</strong><span>By name or mobile number</span></div>
+      <div class="op"><strong>Addresses</strong><span>Add or change delivery addresses</span></div>
+      <div class="op"><strong>Order history</strong><span>All orders for one customer</span></div>
+    </div>
+  </section>
+
+  <!-- Products -->
+  <section class="page" id="products">
+    <button class="btn">+ New product</button>
+    <table>
+      <thead><tr><th>Code</th><th>Product</th><th>Cost</th><th>Selling price</th><th>MRP</th><th>Stock on hand</th></tr></thead>
+      <tbody><tr><td>1</td><td>Sample product</td><td>—</td><td>—</td><td>—</td><td>—</td></tr></tbody>
+    </table>
+    <h2>Operations</h2>
+    <div class="ops">
+      <div class="op"><strong>Product master</strong><span>Costs, prices, MRP, packaging size</span></div>
+      <div class="op"><strong>Stock adjustment</strong><span>Correct stock with a reason</span></div>
+      <div class="op"><strong>Low stock alert</strong><span>Warn when stock falls below a limit</span></div>
+    </div>
+  </section>
+
+  <!-- Purchase -->
+  <section class="page" id="purchase">
+    <button class="btn">+ New purchase</button>
+    <table>
+      <thead><tr><th>Code</th><th>Date</th><th>Vendor</th><th>Product</th><th>Qty</th><th>Total</th></tr></thead>
+      <tbody><tr><td>PUR-000001</td><td>—</td><td>Sample vendor</td><td>Sample product</td><td>—</td><td>—</td></tr></tbody>
+    </table>
+    <h2>Operations</h2>
+    <div class="ops">
+      <div class="op"><strong>Record purchase</strong><span>Vendor, product, qty, unit cost</span></div>
+      <div class="op"><strong>Stock increase</strong><span>Stock rises automatically on save</span></div>
+      <div class="op"><strong>Vendors</strong><span>Maintain the vendor list</span></div>
+    </div>
+  </section>
+
+  <!-- Packing and dispatch -->
+  <section class="page" id="dispatch">
+    <button class="btn gold">Start packing scan</button>
+    <table>
+      <thead><tr><th>Barcode</th><th>Product</th><th>Order</th><th>Batch</th><th>Service</th><th>Status</th></tr></thead>
+      <tbody><tr><td>—</td><td>Sample product</td><td>—</td><td>—</td><td>Business Parcel / Speed Post</td><td>Packed</td></tr></tbody>
+    </table>
+    <h2>Operations</h2>
+    <div class="ops">
+      <div class="op"><strong>Packing scan</strong><span>Scan the product and its courier barcode</span></div>
+      <div class="op"><strong>Dispatch batch</strong><span>Assign orders to today's batch</span></div>
+      <div class="op"><strong>Book shipment</strong><span>Business Parcel or Speed Post</span></div>
+      <div class="op"><strong>Courier export</strong><span>Download the upload file</span></div>
+    </div>
+  </section>
+
+  <!-- Tracking -->
+  <section class="page" id="tracking">
+    <button class="btn">Import tracking file</button>
+    <table>
+      <thead><tr><th>Barcode</th><th>Service</th><th>Destination</th><th>Status</th><th>Last event</th></tr></thead>
+      <tbody><tr><td>—</td><td>—</td><td>—</td><td>In transit</td><td>—</td></tr></tbody>
+    </table>
+    <h2>Operations</h2>
+    <div class="ops">
+      <div class="op"><strong>Import updates</strong><span>Load the courier status file</span></div>
+      <div class="op"><strong>Shipment history</strong><span>Every event for one parcel</span></div>
+      <div class="op"><strong>Not delivered</strong><span>Filter parcels that need follow-up</span></div>
+    </div>
+  </section>
+
+  <!-- Finance -->
+  <section class="page" id="finance">
+    <button class="btn">+ New entry</button>
+    <table>
+      <thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Amount</th><th>Status</th></tr></thead>
+      <tbody><tr><td>—</td><td>Expense</td><td>Sample category</td><td>—</td><td>Done</td></tr></tbody>
+    </table>
+    <h2>Operations</h2>
+    <div class="ops">
+      <div class="op"><strong>Income and expense</strong><span>Record money in and out</span></div>
+      <div class="op"><strong>COD remittance</strong><span>Record payouts from the courier</span></div>
+      <div class="op"><strong>Account balance</strong><span>Cash and bank totals</span></div>
+    </div>
+  </section>
+
+  <!-- Loans -->
+  <section class="page" id="loans">
+    <button class="btn">+ New loan</button>
+    <table>
+      <thead><tr><th>Code</th><th>Party</th><th>Direction</th><th>Principal</th><th>Repaid</th><th>Outstanding</th></tr></thead>
+      <tbody><tr><td>LON-000001</td><td>Sample party</td><td>Borrowed</td><td>—</td><td>—</td><td>—</td></tr></tbody>
+    </table>
+    <h2>Operations</h2>
+    <div class="ops">
+      <div class="op"><strong>Loan record</strong><span>Borrowed or lent, with the party</span></div>
+      <div class="op"><strong>Repayment</strong><span>Each payment also posts to Finance</span></div>
+      <div class="op"><strong>Outstanding</strong><span>What is still owed, per loan</span></div>
+    </div>
+  </section>
+
+  <!-- Reports -->
+  <section class="page" id="reports">
+    <h2>Reports (built on request)</h2>
+    <div class="ops">
+      <div class="op"><strong>Daily sales</strong><span>By product and payment method</span></div>
+      <div class="op"><strong>Monthly profit</strong><span>Sales, cost and profit by month</span></div>
+      <div class="op"><strong>Stock value</strong><span>Stock on hand at cost</span></div>
+      <div class="op"><strong>Pending items</strong><span>Pending transactions and loans</span></div>
+    </div>
+  </section>
+
+  <!-- Settings -->
+  <section class="page" id="settings">
+    <h2>Operations</h2>
+    <div class="ops">
+      <div class="op"><strong>Company profile</strong><span>Sender details for courier files</span></div>
+      <div class="op"><strong>Categories</strong><span>Income and expense categories</span></div>
+      <div class="op"><strong>Payment methods</strong><span>COD and prepaid</span></div>
+      <div class="op"><strong>Carriers and accounts</strong><span>Courier services and cash or bank accounts</span></div>
+      <div class="op"><strong>Users and roles</strong><span>Who can do what</span></div>
+    </div>
+  </section>
+</main>
+
+<script>
+  const titles = {
+    dashboard: 'Dashboard', sales: 'Sales', customers: 'Customers', products: 'Products',
+    purchase: 'Purchase', dispatch: 'Packing and dispatch', tracking: 'Tracking',
+    finance: 'Finance', loans: 'Loans', reports: 'Reports', settings: 'Settings'
+  };
+  document.querySelectorAll('nav button').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      const page = btn.dataset.page;
+      document.querySelectorAll('nav button').forEach(function (b) { b.classList.remove('active'); });
+      document.querySelectorAll('section.page').forEach(function (s) { s.classList.remove('active'); });
+      btn.classList.add('active');
+      document.getElementById(page).classList.add('active');
+      document.getElementById('page-title').textContent = titles[page];
+    });
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,860 @@
+#!/usr/bin/env python3
+"""BUYTOPIA ERP — backend (Python standard library only, no installs needed).
+
+Run:  python3 app/server.py            (serves http://127.0.0.1:8000)
+Data: data/erp.db (SQLite). Create it first with scripts/import_sheet.py.
+"""
+import csv
+import io
+import json
+import mimetypes
+import os
+import re
+import sqlite3
+import sys
+from datetime import datetime, date
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DB_PATH = os.environ.get("ERP_DB", os.path.join(ROOT, "data", "erp.db"))
+STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+ROUTES = []
+
+
+class ApiError(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+class Raw:
+    def __init__(self, body, content_type, filename=None):
+        self.body, self.content_type, self.filename = body, content_type, filename
+
+
+def route(method, pattern):
+    def deco(fn):
+        ROUTES.append((method, re.compile("^" + pattern + "$"), fn))
+        return fn
+    return deco
+
+
+def connect():
+    db = sqlite3.connect(DB_PATH)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys = ON")
+    return db
+
+
+def rows(db, sql, args=()):
+    return [dict(r) for r in db.execute(sql, args).fetchall()]
+
+
+def one(db, sql, args=()):
+    r = db.execute(sql, args).fetchone()
+    return dict(r) if r else None
+
+
+def next_code(db, prefix, width=6):
+    row = db.execute("SELECT next_value FROM code_counter WHERE prefix=?", (prefix,)).fetchone()
+    if row is None:
+        raise ApiError("unknown code prefix " + prefix, 500)
+    db.execute("UPDATE code_counter SET next_value = next_value + 1 WHERE prefix=?", (prefix,))
+    return f"{prefix}-{row[0]:0{width}d}"
+
+
+def need(body, *keys):
+    for k in keys:
+        if body.get(k) in (None, ""):
+            raise ApiError(f"'{k}' is required")
+
+
+def today():
+    return date.today().isoformat()
+
+
+def now():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def to_num(v, default=0.0):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
+# ====================== Dashboard ======================
+def loan_balances(db):
+    return rows(db, """
+        SELECT l.loan_id, l.loan_code, p.name AS party, l.direction, l.status, l.opened_on,
+          COALESCE(SUM(CASE WHEN t.status='done' AND t.loan_role='disbursement' THEN t.amount END),0) AS disbursed,
+          COALESCE(SUM(CASE WHEN t.status='done' AND t.loan_role='repayment' THEN t.amount END),0) AS repaid,
+          COALESCE(SUM(CASE WHEN t.status='pending' AND t.loan_role='repayment' THEN t.amount END),0) AS expected
+        FROM loan l JOIN loan_party p ON p.party_id=l.party_id
+        LEFT JOIN txn t ON t.loan_id=l.loan_id
+        GROUP BY l.loan_id ORDER BY l.loan_id""")
+
+
+@route("GET", "/api/dashboard")
+def dashboard(db, params, q, body):
+    t = today()
+    month = t[:7]
+    balance = one(db, "SELECT COALESCE(SUM(CASE direction WHEN 'in' THEN amount ELSE -amount END),0) AS v FROM txn WHERE status='done'")["v"]
+    loans = loan_balances(db)
+    owe = sum(l["disbursed"] - l["repaid"] for l in loans if l["direction"] == "borrowed")
+    owed = sum(l["disbursed"] - l["repaid"] for l in loans if l["direction"] == "lent")
+    last = one(db, "SELECT MAX(substr(ordered_at,1,10)) AS d FROM sales_order")["d"]
+    return {
+        "today": t, "latest_order_date": last,
+        "orders_today": one(db, "SELECT COUNT(*) AS n FROM sales_order WHERE substr(ordered_at,1,10)=?", (t,))["n"],
+        "orders_month": one(db, "SELECT COUNT(*) AS n FROM sales_order WHERE substr(ordered_at,1,7)=?", (month,))["n"],
+        "sales_month": one(db, """SELECT COALESCE(SUM(l.amount),0) AS v FROM sales_order o JOIN sales_order_line l ON l.order_id=o.order_id
+                                  WHERE substr(o.ordered_at,1,7)=?""", (month,))["v"],
+        "in_transit": one(db, "SELECT COUNT(*) AS n FROM shipment WHERE current_status IN ('In Transit','Out for Delivery')")["n"],
+        "not_delivered": one(db, "SELECT COUNT(*) AS n FROM shipment WHERE current_status='Not Delivered'")["n"],
+        "low_stock": rows(db, """SELECT s.name, s.qty, p.low_stock_limit FROM stock_on_hand s JOIN product p ON p.product_id=s.product_id
+                                 WHERE s.qty <= p.low_stock_limit ORDER BY s.qty"""),
+        "account_balance": balance, "loans_we_owe": owe, "loans_owed_to_us": owed,
+        "recent_orders": rows(db, """SELECT o.order_id, o.order_code, o.ordered_at, c.name AS customer, o.status,
+                                     (SELECT SUM(amount) FROM sales_order_line WHERE order_id=o.order_id) AS amount
+                                     FROM sales_order o JOIN customer c ON c.customer_id=o.customer_id
+                                     ORDER BY o.ordered_at DESC, o.order_id DESC LIMIT 8"""),
+    }
+
+
+# ====================== Customers ======================
+@route("GET", "/api/customers")
+def customers(db, params, q, body):
+    term = "%" + (q.get("q") or "") + "%"
+    return rows(db, """SELECT c.*, (SELECT COUNT(*) FROM sales_order o WHERE o.customer_id=c.customer_id) AS orders,
+                       (SELECT city FROM address a WHERE a.customer_id=c.customer_id ORDER BY address_id DESC LIMIT 1) AS city
+                       FROM customer c WHERE c.name LIKE ? OR c.mobile LIKE ? OR c.customer_code LIKE ?
+                       ORDER BY c.customer_id DESC LIMIT 200""", (term, term, term))
+
+
+def make_customer(db, name, mobile, alt=None, address=None):
+    mobile = re.sub(r"\D", "", mobile or "")[-10:]
+    existing = one(db, "SELECT * FROM customer WHERE mobile=? AND mobile<>''", (mobile,)) if mobile else None
+    if existing:
+        cid = existing["customer_id"]
+    else:
+        cur = db.execute("INSERT INTO customer (customer_code, name, mobile, alt_mobile) VALUES (?,?,?,?)",
+                         (next_code(db, "CUS"), name.strip(), mobile, re.sub(r"\D", "", alt or "")[-10:] or None))
+        cid = cur.lastrowid
+    aid = None
+    if address and any(address.get(k) for k in ("line1", "city", "pincode")):
+        cur = db.execute("INSERT INTO address (customer_id, line1, line2, line3, city, district, state, pincode) VALUES (?,?,?,?,?,?,?,?)",
+                         (cid, address.get("line1"), address.get("line2"), address.get("line3"), address.get("city"),
+                          address.get("district"), address.get("state"), address.get("pincode")))
+        aid = cur.lastrowid
+    return cid, aid
+
+
+@route("POST", "/api/customers")
+def customer_create(db, params, q, body):
+    need(body, "name", "mobile")
+    cid, aid = make_customer(db, body["name"], body["mobile"], body.get("alt_mobile"), body.get("address"))
+    return one(db, "SELECT * FROM customer WHERE customer_id=?", (cid,))
+
+
+@route("GET", r"/api/customers/(?P<id>\d+)")
+def customer_get(db, params, q, body):
+    c = one(db, "SELECT * FROM customer WHERE customer_id=?", (params["id"],))
+    if not c:
+        raise ApiError("customer not found", 404)
+    c["addresses"] = rows(db, "SELECT * FROM address WHERE customer_id=?", (c["customer_id"],))
+    c["orders"] = rows(db, """SELECT o.order_id, o.order_code, o.ordered_at, o.status, o.payment_method,
+                              (SELECT SUM(amount) FROM sales_order_line WHERE order_id=o.order_id) AS amount
+                              FROM sales_order o WHERE customer_id=? ORDER BY ordered_at DESC""", (c["customer_id"],))
+    return c
+
+
+# ====================== Products & stock ======================
+@route("GET", "/api/products")
+def products(db, params, q, body):
+    return rows(db, """SELECT p.*, s.qty AS stock,
+                       (SELECT weight_g FROM product_packaging k WHERE k.product_id=p.product_id) AS weight_g
+                       FROM product p JOIN stock_on_hand s ON s.product_id=p.product_id ORDER BY p.product_id""")
+
+
+@route("POST", "/api/products")
+def product_create(db, params, q, body):
+    need(body, "name")
+    code = next_code(db, "PRD", 4)
+    cur = db.execute("INSERT INTO product (product_code, name, standard_cost, selling_price, mrp, low_stock_limit) VALUES (?,?,?,?,?,?)",
+                     (code, body["name"].strip(), to_num(body.get("standard_cost")), to_num(body.get("selling_price")),
+                      to_num(body.get("mrp")), int(to_num(body.get("low_stock_limit"), 10))))
+    pid = cur.lastrowid
+    if to_num(body.get("opening_qty")):
+        db.execute("INSERT INTO stock_movement (product_id, moved_on, qty_change, movement_type, note) VALUES (?,?,?,?,?)",
+                   (pid, today(), int(to_num(body["opening_qty"])), "opening", "opening stock"))
+    return one(db, "SELECT * FROM product WHERE product_id=?", (pid,))
+
+
+@route("PUT", r"/api/products/(?P<id>\d+)")
+def product_update(db, params, q, body):
+    fields = {k: body[k] for k in ("name", "standard_cost", "selling_price", "mrp", "low_stock_limit", "is_active") if k in body}
+    if not fields:
+        raise ApiError("nothing to update")
+    sets = ", ".join(f"{k}=?" for k in fields)
+    db.execute(f"UPDATE product SET {sets} WHERE product_id=?", (*fields.values(), params["id"]))
+    return one(db, "SELECT * FROM product WHERE product_id=?", (params["id"],))
+
+
+@route("POST", "/api/stock/adjust")
+def stock_adjust(db, params, q, body):
+    need(body, "product_id", "qty_change", "note")
+    db.execute("INSERT INTO stock_movement (product_id, moved_on, qty_change, movement_type, note) VALUES (?,?,?,?,?)",
+               (body["product_id"], today(), int(to_num(body["qty_change"])), "adjustment", body["note"]))
+    return {"ok": True}
+
+
+# ====================== Orders ======================
+ORDER_SELECT = """SELECT o.order_id, o.order_code, o.ordered_at, o.payment_method, o.status, o.batch_id,
+    c.customer_id, c.name AS customer, c.mobile, b.name AS batch, cs.name AS service,
+    (SELECT SUM(amount) FROM sales_order_line WHERE order_id=o.order_id) AS amount,
+    (SELECT SUM(cost) FROM sales_order_line WHERE order_id=o.order_id) AS cost,
+    (SELECT group_concat(p.name || ' x' || l.qty, ', ') FROM sales_order_line l JOIN product p ON p.product_id=l.product_id
+       WHERE l.order_id=o.order_id) AS items,
+    (SELECT barcode FROM shipment WHERE order_id=o.order_id LIMIT 1) AS barcode
+    FROM sales_order o JOIN customer c ON c.customer_id=o.customer_id
+    LEFT JOIN dispatch_batch b ON b.batch_id=o.batch_id
+    LEFT JOIN carrier_service cs ON cs.service_id=o.service_id"""
+
+
+@route("GET", "/api/orders")
+def orders(db, params, q, body):
+    where, args = [], []
+    if q.get("q"):
+        term = "%" + q["q"] + "%"
+        where.append("(o.order_code LIKE ? OR c.name LIKE ? OR c.mobile LIKE ? OR EXISTS (SELECT 1 FROM shipment s WHERE s.order_id=o.order_id AND s.barcode LIKE ?))")
+        args += [term, term, term, term]
+    if q.get("status"):
+        where.append("o.status=?")
+        args.append(q["status"])
+    if q.get("batch_id"):
+        where.append("o.batch_id=?")
+        args.append(q["batch_id"])
+    sql = ORDER_SELECT + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY o.ordered_at DESC, o.order_id DESC LIMIT ? OFFSET ?"
+    return rows(db, sql, (*args, int(q.get("limit", 100)), int(q.get("offset", 0))))
+
+
+@route("GET", r"/api/orders/(?P<id>\d+)")
+def order_get(db, params, q, body):
+    o = one(db, ORDER_SELECT + " WHERE o.order_id=?", (params["id"],))
+    if not o:
+        raise ApiError("order not found", 404)
+    o["lines"] = rows(db, """SELECT l.*, p.name AS product FROM sales_order_line l JOIN product p ON p.product_id=l.product_id
+                             WHERE order_id=?""", (o["order_id"],))
+    o["address"] = one(db, """SELECT a.* FROM address a JOIN sales_order o ON o.address_id=a.address_id WHERE o.order_id=?""", (o["order_id"],))
+    o["shipments"] = rows(db, "SELECT * FROM shipment WHERE order_id=?", (o["order_id"],))
+    o["returns"] = rows(db, "SELECT * FROM return_order WHERE order_id=?", (o["order_id"],))
+    return o
+
+
+@route("POST", "/api/orders")
+def order_create(db, params, q, body):
+    need(body, "payment_method")
+    items = body.get("items") or []
+    if not items:
+        raise ApiError("add at least one product")
+    if body.get("customer_id"):
+        cid, aid = int(body["customer_id"]), body.get("address_id")
+        if body.get("address"):
+            _, aid = make_customer(db, "", "", None, None) if False else (cid, None)
+            cur = db.execute("INSERT INTO address (customer_id, line1, city, state, pincode) VALUES (?,?,?,?,?)",
+                             (cid, body["address"].get("line1"), body["address"].get("city"),
+                              body["address"].get("state"), body["address"].get("pincode")))
+            aid = cur.lastrowid
+    else:
+        need(body, "customer_name", "mobile")
+        cid, aid = make_customer(db, body["customer_name"], body["mobile"], body.get("alt_mobile"), body.get("address"))
+    code = next_code(db, "ORD")
+    batch = body.get("batch_id") or (one(db, "SELECT batch_id FROM dispatch_batch WHERE is_active=1") or {}).get("batch_id")
+    cur = db.execute("INSERT INTO sales_order (order_code, customer_id, address_id, ordered_at, payment_method, service_id, batch_id, status, notes) VALUES (?,?,?,?,?,?,?,?,?)",
+                     (code, cid, aid, now(), body["payment_method"], body.get("service_id"), batch, "new", body.get("notes")))
+    oid = cur.lastrowid
+    for it in items:
+        prod = one(db, "SELECT * FROM product WHERE product_id=?", (it["product_id"],))
+        if not prod:
+            raise ApiError("unknown product")
+        qty = int(to_num(it.get("qty"), 1)) or 1
+        amount = to_num(it.get("amount"), prod["selling_price"] * qty) if it.get("amount") not in (None, "") else prod["selling_price"] * qty
+        db.execute("INSERT INTO sales_order_line (order_id, product_id, qty, amount, cost) VALUES (?,?,?,?,?)",
+                   (oid, prod["product_id"], qty, amount, prod["standard_cost"] * qty))
+        db.execute("INSERT INTO stock_movement (product_id, moved_on, qty_change, movement_type, ref_table, ref_id) VALUES (?,?,?,?,?,?)",
+                   (prod["product_id"], today(), -qty, "sale", "sales_order", oid))
+    return {"order_id": oid, "order_code": code}
+
+
+@route("PATCH", r"/api/orders/(?P<id>\d+)")
+def order_update(db, params, q, body):
+    fields = {k: body[k] for k in ("status", "batch_id", "service_id", "notes", "payment_method") if k in body}
+    if "status" in fields and fields["status"] not in ("new", "packed", "dispatched", "delivered", "returned", "cancelled"):
+        raise ApiError("invalid status")
+    if not fields:
+        raise ApiError("nothing to update")
+    old = one(db, "SELECT status FROM sales_order WHERE order_id=?", (params["id"],))
+    if not old:
+        raise ApiError("order not found", 404)
+    db.execute(f"UPDATE sales_order SET {', '.join(k + '=?' for k in fields)} WHERE order_id=?", (*fields.values(), params["id"]))
+    if fields.get("status") == "cancelled" and old["status"] != "cancelled":
+        for l in rows(db, "SELECT * FROM sales_order_line WHERE order_id=?", (params["id"],)):
+            db.execute("INSERT INTO stock_movement (product_id, moved_on, qty_change, movement_type, ref_table, ref_id, note) VALUES (?,?,?,?,?,?,?)",
+                       (l["product_id"], today(), l["qty"], "adjustment", "sales_order", params["id"], "order cancelled"))
+    return {"ok": True}
+
+
+@route("POST", r"/api/orders/(?P<id>\d+)/return")
+def order_return(db, params, q, body):
+    o = one(db, "SELECT * FROM sales_order WHERE order_id=?", (params["id"],))
+    if not o:
+        raise ApiError("order not found", 404)
+    need(body, "product_id", "qty")
+    qty = int(to_num(body["qty"]))
+    db.execute("""INSERT INTO return_order (return_code, order_id, customer_id, product_id, qty, return_amount, return_cost, returned_at, batch_id, note)
+                  VALUES (?,?,?,?,?,?,?,?,?,?)""",
+               (next_code(db, "RET"), o["order_id"], o["customer_id"], body["product_id"], qty, to_num(body.get("return_amount")),
+                to_num(body.get("return_cost")), now(), o["batch_id"], body.get("note")))
+    rid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+    db.execute("INSERT INTO stock_movement (product_id, moved_on, qty_change, movement_type, ref_table, ref_id) VALUES (?,?,?,?,?,?)",
+               (body["product_id"], today(), qty, "return_in", "return_order", rid))
+    db.execute("UPDATE sales_order SET status='returned' WHERE order_id=?", (o["order_id"],))
+    return {"ok": True}
+
+
+@route("GET", "/api/returns")
+def returns(db, params, q, body):
+    return rows(db, """SELECT r.*, p.name AS product, c.name AS customer, o.order_code FROM return_order r
+                       JOIN product p ON p.product_id=r.product_id LEFT JOIN customer c ON c.customer_id=r.customer_id
+                       LEFT JOIN sales_order o ON o.order_id=r.order_id ORDER BY r.returned_at DESC LIMIT 300""")
+
+
+# ====================== Purchases ======================
+@route("GET", "/api/vendors")
+def vendors(db, params, q, body):
+    return rows(db, "SELECT * FROM vendor ORDER BY name")
+
+
+@route("POST", "/api/vendors")
+def vendor_create(db, params, q, body):
+    need(body, "name")
+    cur = db.execute("INSERT INTO vendor (name, contact) VALUES (?,?)", (body["name"].strip(), body.get("contact")))
+    return one(db, "SELECT * FROM vendor WHERE vendor_id=?", (cur.lastrowid,))
+
+
+@route("GET", "/api/purchases")
+def purchases(db, params, q, body):
+    return rows(db, """SELECT pu.purchase_id, pu.purchase_code, pu.purchased_on, pu.vendor_batch_label, v.name AS vendor,
+                       group_concat(p.name || ' x' || l.qty, ', ') AS items, SUM(l.line_total) AS total,
+                       SUM(l.qty * l.unit_cost) AS computed_total
+                       FROM purchase pu LEFT JOIN vendor v ON v.vendor_id=pu.vendor_id
+                       JOIN purchase_line l ON l.purchase_id=pu.purchase_id JOIN product p ON p.product_id=l.product_id
+                       GROUP BY pu.purchase_id ORDER BY pu.purchased_on DESC, pu.purchase_id DESC""")
+
+
+@route("POST", "/api/purchases")
+def purchase_create(db, params, q, body):
+    items = body.get("items") or []
+    if not items:
+        raise ApiError("add at least one product")
+    vendor_id = body.get("vendor_id")
+    if not vendor_id and body.get("vendor_name"):
+        v = one(db, "SELECT vendor_id FROM vendor WHERE lower(name)=lower(?)", (body["vendor_name"].strip(),))
+        vendor_id = v["vendor_id"] if v else db.execute("INSERT INTO vendor (name) VALUES (?)", (body["vendor_name"].strip(),)).lastrowid
+    day = body.get("purchased_on") or today()
+    code = next_code(db, "PUR")
+    cur = db.execute("INSERT INTO purchase (purchase_code, vendor_id, purchased_on, vendor_batch_label, notes) VALUES (?,?,?,?,?)",
+                     (code, vendor_id, day, body.get("vendor_batch_label"), body.get("notes")))
+    pid, grand = cur.lastrowid, 0.0
+    for it in items:
+        qty, unit = int(to_num(it.get("qty"))), to_num(it.get("unit_cost"))
+        total = to_num(it.get("line_total"), qty * unit) if it.get("line_total") not in (None, "") else qty * unit
+        db.execute("INSERT INTO purchase_line (purchase_id, product_id, qty, unit_cost, line_total) VALUES (?,?,?,?,?)",
+                   (pid, it["product_id"], qty, unit, total))
+        if qty:
+            db.execute("INSERT INTO stock_movement (product_id, moved_on, qty_change, movement_type, ref_table, ref_id) VALUES (?,?,?,?,?,?)",
+                       (it["product_id"], day, qty, "purchase", "purchase", pid))
+        grand += total
+    if body.get("record_payment", True) and grand:
+        cat = one(db, "SELECT category_id FROM category WHERE name='purchase'")
+        db.execute("INSERT INTO txn (txn_code, txn_date, direction, amount, category_id, account_id, status, description, reference_type, reference_id) VALUES (?,?,?,?,?,1,'done',?,?,?)",
+                   (next_code(db, "TXN"), day, "out", grand, cat["category_id"] if cat else None, "purchase " + code, "purchase", pid))
+    return {"purchase_id": pid, "purchase_code": code, "total": grand}
+
+
+# ====================== Dispatch & batches ======================
+@route("GET", "/api/batches")
+def batches(db, params, q, body):
+    return rows(db, """SELECT b.*, (SELECT COUNT(*) FROM sales_order o WHERE o.batch_id=b.batch_id) AS orders
+                       FROM dispatch_batch b ORDER BY COALESCE(batch_date,'0000') DESC, batch_id DESC""")
+
+
+@route("POST", "/api/batches")
+def batch_create(db, params, q, body):
+    need(body, "name")
+    if body.get("activate"):
+        db.execute("UPDATE dispatch_batch SET is_active=0")
+    cur = db.execute("INSERT INTO dispatch_batch (name, batch_date, is_active) VALUES (?,?,?)",
+                     (body["name"].strip(), body.get("batch_date") or today(), 1 if body.get("activate") else 0))
+    return one(db, "SELECT * FROM dispatch_batch WHERE batch_id=?", (cur.lastrowid,))
+
+
+@route("POST", r"/api/batches/(?P<id>\d+)/activate")
+def batch_activate(db, params, q, body):
+    db.execute("UPDATE dispatch_batch SET is_active=0")
+    db.execute("UPDATE dispatch_batch SET is_active=1 WHERE batch_id=?", (params["id"],))
+    return {"ok": True}
+
+
+@route("GET", "/api/services")
+def services(db, params, q, body):
+    return rows(db, "SELECT * FROM carrier_service ORDER BY service_id")
+
+
+@route("POST", "/api/scan")
+def scan(db, params, q, body):
+    need(body, "barcode")
+    barcode = body["barcode"].strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}\d{9}IN", barcode):
+        raise ApiError("barcode must look like EL123456789IN or CL123456789IN")
+    order = None
+    if body.get("order_code"):
+        order = one(db, "SELECT * FROM sales_order WHERE order_code=?", (body["order_code"].strip(),))
+        if not order:
+            raise ApiError("order not found: " + body["order_code"], 404)
+    if one(db, "SELECT 1 AS x FROM packing_scan WHERE tracking_barcode=?", (barcode,)):
+        raise ApiError("this barcode was already scanned")
+    db.execute("INSERT INTO packing_scan (product_id, tracking_barcode, scanned_at, order_id) VALUES (?,?,?,?)",
+               (body.get("product_id") or None, barcode, now(), order["order_id"] if order else None))
+    ship = one(db, "SELECT * FROM shipment WHERE barcode=?", (barcode,))
+    if not ship:
+        db.execute("INSERT INTO shipment (barcode, order_id, service_id, cod_amount, booked_on) VALUES (?,?,?,?,?)",
+                   (barcode, order["order_id"] if order else None, order["service_id"] if order else None,
+                    (one(db, "SELECT SUM(amount) AS a FROM sales_order_line WHERE order_id=?", (order["order_id"],))["a"]
+                     if order and order["payment_method"] == "COD" else None), today()))
+    if order:
+        db.execute("UPDATE sales_order SET status='dispatched' WHERE order_id=? AND status IN ('new','packed')", (order["order_id"],))
+    return {"ok": True, "barcode": barcode}
+
+
+@route("GET", "/api/scans")
+def scans(db, params, q, body):
+    return rows(db, """SELECT s.*, p.name AS product, o.order_code FROM packing_scan s
+                       LEFT JOIN product p ON p.product_id=s.product_id LEFT JOIN sales_order o ON o.order_id=s.order_id
+                       ORDER BY s.scan_id DESC LIMIT 100""")
+
+
+@route("GET", "/api/shipments")
+def shipments(db, params, q, body):
+    where, args = [], []
+    if q.get("status"):
+        where.append("s.current_status=?")
+        args.append(q["status"])
+    if q.get("q"):
+        where.append("(s.barcode LIKE ? OR o.order_code LIKE ? OR c.name LIKE ?)")
+        args += ["%" + q["q"] + "%"] * 3
+    sql = """SELECT s.*, o.order_code, c.name AS customer, cs.name AS service, d.weight_g
+             FROM shipment s LEFT JOIN sales_order o ON o.order_id=s.order_id LEFT JOIN customer c ON c.customer_id=o.customer_id
+             LEFT JOIN carrier_service cs ON cs.service_id=s.service_id LEFT JOIN shipment_dimensions d ON d.shipment_id=s.shipment_id"""
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY COALESCE(s.last_event_at, s.booked_on) DESC, s.shipment_id DESC LIMIT ?"
+    return rows(db, sql, (*args, int(q.get("limit", 200))))
+
+
+@route("GET", r"/api/shipments/(?P<id>\d+)/events")
+def shipment_events(db, params, q, body):
+    return rows(db, "SELECT * FROM tracking_event WHERE shipment_id=? ORDER BY seen_at DESC, event_id DESC", (params["id"],))
+
+
+@route("POST", "/api/tracking/import")
+def tracking_import(db, params, q, body):
+    need(body, "csv")
+    reader = csv.DictReader(io.StringIO(body["csv"]))
+    needed = {"Article Number", "Status", "Last Event"}
+    if not reader.fieldnames or not needed.issubset(set(reader.fieldnames)):
+        raise ApiError("CSV must have the columns: Article Number, Status, Last Event (and optionally Article Type, Booked At, Booked On, Destination)")
+    svc = {"BUSINESS_PARCEL": 1, "SP_INLAND_PARCEL": 2}
+    updated = created = events = 0
+    for row in reader:
+        barcode = (row.get("Article Number") or "").strip()
+        if not barcode:
+            continue
+        ship = one(db, "SELECT shipment_id FROM shipment WHERE barcode=?", (barcode,))
+        if not ship:
+            sid = db.execute("INSERT INTO shipment (barcode, service_id) VALUES (?,?)",
+                             (barcode, svc.get((row.get("Article Type") or "").strip()))).lastrowid
+            created += 1
+        else:
+            sid = ship["shipment_id"]
+        event = (row.get("Last Event") or "").strip()
+        m = re.search(r"on (\d{2}/\d{2}/\d{4}) (\d{2}:\d{2}:\d{2})", event)
+        last_at = datetime.strptime(m.group(1) + " " + m.group(2), "%d/%m/%Y %H:%M:%S").strftime("%Y-%m-%d %H:%M:%S") if m else None
+        booked = None
+        if (row.get("Booked On") or "").strip():
+            try:
+                booked = datetime.strptime(row["Booked On"].strip(), "%d/%m/%Y").strftime("%Y-%m-%d")
+            except ValueError:
+                pass
+        status = (row.get("Status") or "").strip() or None
+        db.execute("""UPDATE shipment SET booked_at_office=COALESCE(NULLIF(?, ''), booked_at_office), booked_on=COALESCE(?, booked_on),
+                      destination_office=COALESCE(NULLIF(?, ''), destination_office), current_status=?, last_event_text=?, last_event_at=? WHERE shipment_id=?""",
+                   ((row.get("Booked At") or "").strip(), booked, (row.get("Destination") or "").strip(), status, event or None, last_at, sid))
+        if event:
+            cur = db.execute("INSERT OR IGNORE INTO tracking_event (shipment_id, seen_at, status, event_text) VALUES (?,?,?,?)", (sid, now(), status, event))
+            events += cur.rowcount
+        if status == "Delivered":
+            db.execute("UPDATE sales_order SET status='delivered' WHERE order_id=(SELECT order_id FROM shipment WHERE shipment_id=?) AND status IN ('new','packed','dispatched')", (sid,))
+        updated += 1
+    return {"processed": updated, "new_shipments": created, "new_events": events}
+
+
+COURIER_HEADERS = ["SERIAL NUMBER", "BARCODE NO", "PHYSICAL WEIGHT", "REG", "OTP", "RECEIVER CITY", "RECEIVER PINCODE", "RECEIVER NAME",
+                   "RECEIVER ADD LINE 1", "RECEIVER ADD LINE 2", "RECEIVER ADD LINE 3", "ACK", "SENDER MOBILE NO", "RECEIVER MOBILE NO",
+                   "PREPAYMENT CODE", "VALUE OF PREPAYMENT", "CODR/COD", "VALUE FOR CODR/COD", "DECLARED VALUE", "INSURANCE TYPE",
+                   "VALUE OF INSURANCE", "SHAPE OF ARTICLE", "LENGTH", "BREADTH/DIAMETER", "HEIGHT", "PRIORITY FLAG", "DELIVERY INSTRUCTION",
+                   "DELIVERY SLOT", "INSTRUCTION RTS", "SENDER NAME", "SENDER COMPANY NAME", "SENDER CITY", "SENDER STATE/UT", "SENDER PINCODE",
+                   "SENDER EMAILID", "SENDER ALT CONTACT", "SENDER KYC", "SENDER TAX", "RECEIVER COMPANY NAME", "RECEIVER STATE/UT",
+                   "RECEIVER EMAILID", "RECEIVER ALT CONTACT", "RECEIVER KYC", "RECEIVER TAX REF", "ALT ADDRESS FLAG", "BULK REFERENCE",
+                   "SENDER ADD LINE 1", "SENDER ADD LINE 2", "SENDER ADD LINE 3"]
+
+
+@route("GET", "/api/export/courier")
+def export_courier(db, params, q, body):
+    company = one(db, "SELECT * FROM company_profile WHERE id=1")
+    sql = """SELECT s.barcode, o.order_code, o.payment_method, c.name, c.mobile, c.alt_mobile, a.line1, a.line2, a.line3, a.city, a.state, a.pincode,
+             d.weight_g, d.length_cm, d.breadth_cm, d.height_cm,
+             (SELECT SUM(amount) FROM sales_order_line WHERE order_id=o.order_id) AS amount
+             FROM shipment s JOIN sales_order o ON o.order_id=s.order_id JOIN customer c ON c.customer_id=o.customer_id
+             LEFT JOIN address a ON a.address_id=o.address_id LEFT JOIN shipment_dimensions d ON d.shipment_id=s.shipment_id
+             WHERE o.status IN ('new','packed','dispatched')"""
+    args = []
+    if q.get("batch_id"):
+        sql += " AND o.batch_id=?"
+        args.append(q["batch_id"])
+    sql += " ORDER BY o.ordered_at"
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(COURIER_HEADERS)
+    for i, r in enumerate(rows(db, sql, args), start=1):
+        cod = r["payment_method"] == "COD"
+        line = {
+            "SERIAL NUMBER": i, "BARCODE NO": r["barcode"], "PHYSICAL WEIGHT": r["weight_g"] or "", "REG": "FALSE", "OTP": "FALSE",
+            "RECEIVER CITY": r["city"] or "", "RECEIVER PINCODE": r["pincode"] or "", "RECEIVER NAME": r["name"],
+            "RECEIVER ADD LINE 1": (r["line1"] or "").replace("\n", " "), "RECEIVER ADD LINE 2": r["line2"] or "", "RECEIVER ADD LINE 3": r["line3"] or "",
+            "ACK": "FALSE", "SENDER MOBILE NO": company["mobile"], "RECEIVER MOBILE NO": r["mobile"],
+            "CODR/COD": "COD" if cod else "", "VALUE FOR CODR/COD": r["amount"] if cod else "", "DECLARED VALUE": r["amount"],
+            "SHAPE OF ARTICLE": "NROL", "LENGTH": r["length_cm"] or "", "BREADTH/DIAMETER": r["breadth_cm"] or "", "HEIGHT": r["height_cm"] or "",
+            "PRIORITY FLAG": "FALSE", "SENDER NAME": company["name"], "SENDER CITY": company["city"], "SENDER STATE/UT": company["state"],
+            "SENDER PINCODE": company["pincode"], "RECEIVER STATE/UT": r["state"] or "", "ALT ADDRESS FLAG": "FALSE", "BULK REFERENCE": r["order_code"],
+            "SENDER ADD LINE 1": company["address_line1"], "SENDER ADD LINE 2": company["address_line2"], "SENDER ADD LINE 3": company["address_line3"],
+        }
+        w.writerow([line.get(h, "") for h in COURIER_HEADERS])
+    return Raw(out.getvalue().encode("utf-8"), "text/csv", "courier_export.csv")
+
+
+# ====================== Finance ======================
+@route("GET", "/api/categories")
+def categories(db, params, q, body):
+    return rows(db, "SELECT * FROM category ORDER BY name")
+
+
+@route("POST", "/api/categories")
+def category_create(db, params, q, body):
+    need(body, "name", "kind")
+    cur = db.execute("INSERT INTO category (name, kind) VALUES (?,?)", (body["name"].strip().lower(), body["kind"]))
+    return one(db, "SELECT * FROM category WHERE category_id=?", (cur.lastrowid,))
+
+
+@route("GET", "/api/accounts")
+def accounts(db, params, q, body):
+    return rows(db, """SELECT a.*, COALESCE((SELECT SUM(CASE direction WHEN 'in' THEN amount ELSE -amount END) FROM txn
+                       WHERE account_id=a.account_id AND status='done'),0) AS balance FROM account a""")
+
+
+@route("POST", "/api/accounts")
+def account_create(db, params, q, body):
+    need(body, "name", "type")
+    cur = db.execute("INSERT INTO account (name, type) VALUES (?,?)", (body["name"].strip(), body["type"]))
+    return one(db, "SELECT * FROM account WHERE account_id=?", (cur.lastrowid,))
+
+
+@route("GET", "/api/transactions")
+def transactions(db, params, q, body):
+    where, args = [], []
+    for key, col in (("category_id", "t.category_id"), ("status", "t.status"), ("direction", "t.direction")):
+        if q.get(key):
+            where.append(col + "=?")
+            args.append(q[key])
+    if q.get("from"):
+        where.append("t.txn_date>=?")
+        args.append(q["from"])
+    if q.get("to"):
+        where.append("t.txn_date<=?")
+        args.append(q["to"])
+    if q.get("q"):
+        where.append("(t.description LIKE ? OR t.remark LIKE ?)")
+        args += ["%" + q["q"] + "%"] * 2
+    sql = """SELECT t.*, c.name AS category, a.name AS account, CASE t.direction WHEN 'in' THEN t.amount ELSE -t.amount END AS signed_amount
+             FROM txn t LEFT JOIN category c ON c.category_id=t.category_id LEFT JOIN account a ON a.account_id=t.account_id"""
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY t.txn_date DESC, t.txn_id DESC LIMIT ?"
+    return rows(db, sql, (*args, int(q.get("limit", 300))))
+
+
+@route("POST", "/api/transactions")
+def txn_create(db, params, q, body):
+    need(body, "direction", "amount")
+    if body["direction"] not in ("in", "out"):
+        raise ApiError("direction must be 'in' or 'out'")
+    if to_num(body["amount"]) <= 0:
+        raise ApiError("amount must be greater than zero")
+    code = next_code(db, "TXN")
+    cur = db.execute("""INSERT INTO txn (txn_code, txn_date, direction, amount, category_id, account_id, status, description, remark)
+                        VALUES (?,?,?,?,?,?,?,?,?)""",
+                     (code, body.get("txn_date") or today(), body["direction"], to_num(body["amount"]), body.get("category_id") or None,
+                      body.get("account_id") or 1, body.get("status", "done"), body.get("description"), body.get("remark")))
+    tid = cur.lastrowid
+    cat = one(db, "SELECT name FROM category WHERE category_id=?", (body.get("category_id"),)) if body.get("category_id") else None
+    if cat and cat["name"] == "payout" and body["direction"] == "in":
+        db.execute("INSERT INTO courier_remittance (received_on, amount, remit_type, txn_id) VALUES (?,?,?,?)",
+                   (body.get("txn_date") or today(), to_num(body["amount"]), body.get("remit_type", "cod"), tid))
+    return {"txn_id": tid, "txn_code": code}
+
+
+@route("PATCH", r"/api/transactions/(?P<id>\d+)")
+def txn_update(db, params, q, body):
+    if body.get("status") not in ("done", "pending"):
+        raise ApiError("status must be done or pending")
+    db.execute("UPDATE txn SET status=? WHERE txn_id=?", (body["status"], params["id"]))
+    return {"ok": True}
+
+
+# ====================== Loans ======================
+@route("GET", "/api/loans")
+def loans(db, params, q, body):
+    return loan_balances(db)
+
+
+@route("POST", "/api/loans")
+def loan_create(db, params, q, body):
+    need(body, "party_name", "direction", "amount")
+    if body["direction"] not in ("borrowed", "lent"):
+        raise ApiError("direction must be borrowed or lent")
+    amount = to_num(body["amount"])
+    if amount <= 0:
+        raise ApiError("amount must be greater than zero")
+    name = body["party_name"].strip()
+    party = one(db, "SELECT party_id FROM loan_party WHERE lower(name)=lower(?)", (name,))
+    pid = party["party_id"] if party else db.execute("INSERT INTO loan_party (party_code, name) VALUES (?,?)", (next_code(db, "PTY", 4), name)).lastrowid
+    loan = one(db, "SELECT loan_id FROM loan WHERE party_id=? AND direction=?", (pid, body["direction"]))
+    day = body.get("date") or today()
+    lid = loan["loan_id"] if loan else db.execute("INSERT INTO loan (loan_code, party_id, direction, opened_on, due_on, purpose) VALUES (?,?,?,?,?,?)",
+                                                  (next_code(db, "LON"), pid, body["direction"], day, body.get("due_on"), body.get("purpose"))).lastrowid
+    cat = one(db, "SELECT category_id FROM category WHERE name='loan'")
+    db.execute("""INSERT INTO txn (txn_code, txn_date, direction, amount, category_id, account_id, status, description, loan_id, loan_role)
+                  VALUES (?,?,?,?,?,1,'done',?,?, 'disbursement')""",
+               (next_code(db, "TXN"), day, "in" if body["direction"] == "borrowed" else "out", amount,
+                cat["category_id"] if cat else None, name, lid))
+    db.execute("UPDATE loan SET status='open' WHERE loan_id=?", (lid,))
+    return {"loan_id": lid}
+
+
+@route("POST", r"/api/loans/(?P<id>\d+)/repay")
+def loan_repay(db, params, q, body):
+    need(body, "amount")
+    loan = one(db, "SELECT l.*, p.name AS party FROM loan l JOIN loan_party p ON p.party_id=l.party_id WHERE loan_id=?", (params["id"],))
+    if not loan:
+        raise ApiError("loan not found", 404)
+    amount = to_num(body["amount"])
+    if amount <= 0:
+        raise ApiError("amount must be greater than zero")
+    cat = one(db, "SELECT category_id FROM category WHERE name='loan'")
+    db.execute("""INSERT INTO txn (txn_code, txn_date, direction, amount, category_id, account_id, status, description, loan_id, loan_role)
+                  VALUES (?,?,?,?,?,1,'done',?,?, 'repayment')""",
+               (next_code(db, "TXN"), body.get("date") or today(), "out" if loan["direction"] == "borrowed" else "in", amount,
+                cat["category_id"] if cat else None, loan["party"], loan["loan_id"]))
+    bal = [b for b in loan_balances(db) if b["loan_id"] == loan["loan_id"]][0]
+    if bal["disbursed"] - bal["repaid"] <= 0:
+        db.execute("UPDATE loan SET status='closed' WHERE loan_id=?", (loan["loan_id"],))
+    return {"ok": True}
+
+
+@route("GET", r"/api/loans/(?P<id>\d+)/entries")
+def loan_entries(db, params, q, body):
+    return rows(db, "SELECT txn_code, txn_date, direction, amount, status, loan_role FROM txn WHERE loan_id=? ORDER BY txn_date, txn_id", (params["id"],))
+
+
+# ====================== Reports ======================
+def date_range(q):
+    start = q.get("from") or (today()[:8] + "01")
+    end = q.get("to") or today()
+    return start, end
+
+
+@route("GET", "/api/reports/daily")
+def report_daily(db, params, q, body):
+    start, end = date_range(q)
+    return rows(db, """SELECT substr(o.ordered_at,1,10) AS day, p.name AS product, o.payment_method,
+                       SUM(l.qty) AS qty, SUM(l.amount) AS amount, SUM(l.cost) AS cost, SUM(l.amount - l.cost) AS profit
+                       FROM sales_order o JOIN sales_order_line l ON l.order_id=o.order_id JOIN product p ON p.product_id=l.product_id
+                       WHERE substr(o.ordered_at,1,10) BETWEEN ? AND ? GROUP BY day, p.name, o.payment_method ORDER BY day DESC, p.name""", (start, end))
+
+
+@route("GET", "/api/reports/monthly")
+def report_monthly(db, params, q, body):
+    return rows(db, """SELECT substr(o.ordered_at,1,7) AS month, p.name AS product, SUM(l.qty) AS qty, SUM(l.amount) AS amount,
+                       SUM(l.cost) AS cost, SUM(l.amount - l.cost) AS profit
+                       FROM sales_order o JOIN sales_order_line l ON l.order_id=o.order_id JOIN product p ON p.product_id=l.product_id
+                       WHERE o.status <> 'cancelled' GROUP BY month, p.name ORDER BY month DESC, p.name""")
+
+
+@route("GET", "/api/reports/cashflow")
+def report_cashflow(db, params, q, body):
+    where = "WHERE status='done'" if q.get("done_only", "1") == "1" else ""
+    return rows(db, f"""SELECT substr(txn_date,1,7) AS month,
+                        SUM(CASE direction WHEN 'out' THEN amount ELSE 0 END) AS expense,
+                        SUM(CASE direction WHEN 'in' THEN amount ELSE 0 END) AS income,
+                        SUM(CASE direction WHEN 'in' THEN amount ELSE -amount END) AS net
+                        FROM txn {where} GROUP BY month ORDER BY month DESC""")
+
+
+@route("GET", "/api/reports/stock-value")
+def report_stock_value(db, params, q, body):
+    return rows(db, """SELECT s.product_code, s.name, s.qty, p.standard_cost, s.qty * p.standard_cost AS value
+                       FROM stock_on_hand s JOIN product p ON p.product_id=s.product_id ORDER BY s.product_id""")
+
+
+@route("GET", "/api/reports/pending")
+def report_pending(db, params, q, body):
+    return {
+        "pending_transactions": rows(db, """SELECT t.txn_code, t.txn_date, t.direction, t.amount, t.description, c.name AS category
+                                            FROM txn t LEFT JOIN category c ON c.category_id=t.category_id WHERE t.status='pending' ORDER BY t.txn_date DESC"""),
+        "not_delivered": rows(db, """SELECT s.barcode, o.order_code, c.name AS customer, s.destination_office, s.last_event_text
+                                     FROM shipment s LEFT JOIN sales_order o ON o.order_id=s.order_id LEFT JOIN customer c ON c.customer_id=o.customer_id
+                                     WHERE s.current_status='Not Delivered' ORDER BY s.last_event_at DESC LIMIT 100"""),
+        "unmatched_returns": rows(db, "SELECT return_code, returned_at, return_amount FROM return_order WHERE order_id IS NULL ORDER BY returned_at DESC"),
+    }
+
+
+# ====================== Settings ======================
+@route("GET", "/api/company")
+def company_get(db, params, q, body):
+    return one(db, "SELECT * FROM company_profile WHERE id=1")
+
+
+@route("PUT", "/api/company")
+def company_put(db, params, q, body):
+    fields = {k: body[k] for k in ("name", "address_line1", "address_line2", "address_line3", "city", "state", "pincode", "mobile") if k in body}
+    if fields:
+        db.execute(f"UPDATE company_profile SET {', '.join(k + '=?' for k in fields)} WHERE id=1", tuple(fields.values()))
+    return one(db, "SELECT * FROM company_profile WHERE id=1")
+
+
+@route("GET", "/api/payment-methods")
+def payment_methods(db, params, q, body):
+    return rows(db, "SELECT * FROM payment_method")
+
+
+# ====================== HTTP plumbing ======================
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+
+    def send_json(self, status, payload):
+        data = json.dumps(payload, default=str).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def handle_api(self, method):
+        parsed = urlparse(self.path)
+        query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+        body = {}
+        length = int(self.headers.get("Content-Length") or 0)
+        if length:
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+            except json.JSONDecodeError:
+                return self.send_json(400, {"error": "invalid JSON"})
+        for m, pattern, fn in ROUTES:
+            match = pattern.match(parsed.path)
+            if m == method and match:
+                db = connect()
+                try:
+                    result = fn(db, match.groupdict(), query, body)
+                    db.commit()
+                except ApiError as e:
+                    db.rollback()
+                    return self.send_json(e.status, {"error": str(e)})
+                except sqlite3.IntegrityError as e:
+                    db.rollback()
+                    return self.send_json(400, {"error": "data rule violated: " + str(e)})
+                except Exception as e:  # unexpected
+                    db.rollback()
+                    sys.stderr.write("ERROR %r\n" % (e,))
+                    return self.send_json(500, {"error": "server error: " + str(e)})
+                finally:
+                    db.close()
+                if isinstance(result, Raw):
+                    self.send_response(200)
+                    self.send_header("Content-Type", result.content_type)
+                    if result.filename:
+                        self.send_header("Content-Disposition", f'attachment; filename="{result.filename}"')
+                    self.send_header("Content-Length", str(len(result.body)))
+                    self.end_headers()
+                    self.wfile.write(result.body)
+                    return
+                return self.send_json(200, result)
+        self.send_json(404, {"error": "not found"})
+
+    def serve_static(self):
+        path = urlparse(self.path).path
+        if path in ("", "/"):
+            path = "/index.html"
+        full = os.path.normpath(os.path.join(STATIC, path.lstrip("/")))
+        if not full.startswith(STATIC) or not os.path.isfile(full):
+            self.send_response(404)
+            self.end_headers()
+            return
+        with open(full, "rb") as fh:
+            data = fh.read()
+        self.send_response(200)
+        self.send_header("Content-Type", mimetypes.guess_type(full)[0] or "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.handle_api("GET") if self.path.startswith("/api/") else self.serve_static()
+
+    def do_POST(self):
+        self.handle_api("POST")
+
+    def do_PUT(self):
+        self.handle_api("PUT")
+
+    def do_PATCH(self):
+        self.handle_api("PATCH")
+
+
+def main():
+    if not os.path.exists(DB_PATH):
+        sys.exit(f"Database not found at {DB_PATH}. Run: python3 scripts/import_sheet.py --download")
+    port = int(os.environ.get("PORT", "8000"))
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print(f"BUYTOPIA ERP running at http://127.0.0.1:{port}  (database: {DB_PATH})")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

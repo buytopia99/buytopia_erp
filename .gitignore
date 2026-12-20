@@ -24,3 +24,6 @@ __pycache__/
 
 # clasp (Apps Script CLI) local credentials
 .clasprc.json
+
+# Local business data (customer details) - never commit
+data/
