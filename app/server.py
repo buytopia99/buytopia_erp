@@ -137,10 +137,32 @@ def dashboard(db, params, q, body):
 @route("GET", "/api/customers")
 def customers(db, params, q, body):
     term = "%" + (q.get("q") or "") + "%"
-    return rows(db, """SELECT c.*, (SELECT COUNT(*) FROM sales_order o WHERE o.customer_id=c.customer_id) AS orders,
-                       (SELECT city FROM address a WHERE a.customer_id=c.customer_id ORDER BY address_id DESC LIMIT 1) AS city
-                       FROM customer c WHERE c.name LIKE ? OR c.mobile LIKE ? OR c.customer_code LIKE ?
-                       ORDER BY c.customer_id DESC LIMIT 200""", (term, term, term))
+    having, args = [], [term, term, term]
+    sql = """SELECT * FROM (SELECT c.*, (SELECT COUNT(*) FROM sales_order o WHERE o.customer_id=c.customer_id) AS orders,
+             (SELECT city FROM address a WHERE a.customer_id=c.customer_id ORDER BY address_id DESC LIMIT 1) AS city,
+             (SELECT pincode FROM address a WHERE a.customer_id=c.customer_id ORDER BY address_id DESC LIMIT 1) AS pincode,
+             (SELECT MAX(ordered_at) FROM sales_order o WHERE o.customer_id=c.customer_id) AS last_order,
+             (SELECT COALESCE(SUM(l.amount),0) FROM sales_order o JOIN sales_order_line l ON l.order_id=o.order_id WHERE o.customer_id=c.customer_id) AS spent
+             FROM customer c WHERE c.name LIKE ? OR c.mobile LIKE ? OR c.customer_code LIKE ?)"""
+    if q.get("city"):
+        having.append("city LIKE ?")
+        args.append("%" + q["city"] + "%")
+    if q.get("pincode"):
+        having.append("pincode LIKE ?")
+        args.append(q["pincode"] + "%")
+    if q.get("min_orders"):
+        having.append("orders >= ?")
+        args.append(int(to_num(q["min_orders"])))
+    if q.get("max_orders"):
+        having.append("orders <= ?")
+        args.append(int(to_num(q["max_orders"])))
+    if q.get("min_spent"):
+        having.append("spent >= ?")
+        args.append(to_num(q["min_spent"]))
+    if having:
+        sql += " WHERE " + " AND ".join(having)
+    sql += " ORDER BY customer_id DESC LIMIT ?"
+    return rows(db, sql, (*args, int(q.get("limit", 300))))
 
 
 def make_customer(db, name, mobile, alt=None, address=None):
@@ -240,12 +262,29 @@ def orders(db, params, q, body):
         term = "%" + q["q"] + "%"
         where.append("(o.order_code LIKE ? OR c.name LIKE ? OR c.mobile LIKE ? OR EXISTS (SELECT 1 FROM shipment s WHERE s.order_id=o.order_id AND s.barcode LIKE ?))")
         args += [term, term, term, term]
-    if q.get("status"):
-        where.append("o.status=?")
-        args.append(q["status"])
-    if q.get("batch_id"):
-        where.append("o.batch_id=?")
-        args.append(q["batch_id"])
+    for key, col in (("status", "o.status"), ("batch_id", "o.batch_id"), ("payment", "o.payment_method"), ("service_id", "o.service_id")):
+        if q.get(key):
+            where.append(col + "=?")
+            args.append(q[key])
+    if q.get("from"):
+        where.append("substr(o.ordered_at,1,10)>=?")
+        args.append(q["from"])
+    if q.get("to"):
+        where.append("substr(o.ordered_at,1,10)<=?")
+        args.append(q["to"])
+    if q.get("product_id"):
+        where.append("EXISTS (SELECT 1 FROM sales_order_line l WHERE l.order_id=o.order_id AND l.product_id=?)")
+        args.append(q["product_id"])
+    if q.get("min_amount"):
+        where.append("(SELECT SUM(amount) FROM sales_order_line WHERE order_id=o.order_id) >= ?")
+        args.append(to_num(q["min_amount"]))
+    if q.get("max_amount"):
+        where.append("(SELECT SUM(amount) FROM sales_order_line WHERE order_id=o.order_id) <= ?")
+        args.append(to_num(q["max_amount"]))
+    if q.get("has_tracking") == "1":
+        where.append("EXISTS (SELECT 1 FROM shipment s WHERE s.order_id=o.order_id)")
+    elif q.get("has_tracking") == "0":
+        where.append("NOT EXISTS (SELECT 1 FROM shipment s WHERE s.order_id=o.order_id)")
     sql = ORDER_SELECT + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY o.ordered_at DESC, o.order_id DESC LIMIT ? OFFSET ?"
     return rows(db, sql, (*args, int(q.get("limit", 100)), int(q.get("offset", 0))))
 
@@ -336,9 +375,30 @@ def order_return(db, params, q, body):
 
 @route("GET", "/api/returns")
 def returns(db, params, q, body):
-    return rows(db, """SELECT r.*, p.name AS product, c.name AS customer, o.order_code FROM return_order r
-                       JOIN product p ON p.product_id=r.product_id LEFT JOIN customer c ON c.customer_id=r.customer_id
-                       LEFT JOIN sales_order o ON o.order_id=r.order_id ORDER BY r.returned_at DESC LIMIT 300""")
+    where, args = [], []
+    if q.get("product_id"):
+        where.append("r.product_id=?")
+        args.append(q["product_id"])
+    if q.get("from"):
+        where.append("substr(r.returned_at,1,10)>=?")
+        args.append(q["from"])
+    if q.get("to"):
+        where.append("substr(r.returned_at,1,10)<=?")
+        args.append(q["to"])
+    if q.get("linked") == "1":
+        where.append("r.order_id IS NOT NULL")
+    elif q.get("linked") == "0":
+        where.append("r.order_id IS NULL")
+    if q.get("q"):
+        where.append("(r.return_code LIKE ? OR c.name LIKE ? OR o.order_code LIKE ?)")
+        args += ["%" + q["q"] + "%"] * 3
+    sql = """SELECT r.*, p.name AS product, c.name AS customer, o.order_code FROM return_order r
+             JOIN product p ON p.product_id=r.product_id LEFT JOIN customer c ON c.customer_id=r.customer_id
+             LEFT JOIN sales_order o ON o.order_id=r.order_id"""
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY r.returned_at DESC LIMIT 500"
+    return rows(db, sql, args)
 
 
 # ====================== Purchases ======================
@@ -356,12 +416,31 @@ def vendor_create(db, params, q, body):
 
 @route("GET", "/api/purchases")
 def purchases(db, params, q, body):
-    return rows(db, """SELECT pu.purchase_id, pu.purchase_code, pu.purchased_on, pu.vendor_batch_label, v.name AS vendor,
-                       group_concat(p.name || ' x' || l.qty, ', ') AS items, SUM(l.line_total) AS total,
-                       SUM(l.qty * l.unit_cost) AS computed_total
-                       FROM purchase pu LEFT JOIN vendor v ON v.vendor_id=pu.vendor_id
-                       JOIN purchase_line l ON l.purchase_id=pu.purchase_id JOIN product p ON p.product_id=l.product_id
-                       GROUP BY pu.purchase_id ORDER BY pu.purchased_on DESC, pu.purchase_id DESC""")
+    where, args = [], []
+    if q.get("vendor_id"):
+        where.append("pu.vendor_id=?")
+        args.append(q["vendor_id"])
+    if q.get("product_id"):
+        where.append("EXISTS (SELECT 1 FROM purchase_line x WHERE x.purchase_id=pu.purchase_id AND x.product_id=?)")
+        args.append(q["product_id"])
+    if q.get("from"):
+        where.append("pu.purchased_on>=?")
+        args.append(q["from"])
+    if q.get("to"):
+        where.append("pu.purchased_on<=?")
+        args.append(q["to"])
+    if q.get("q"):
+        where.append("(pu.purchase_code LIKE ? OR pu.vendor_batch_label LIKE ?)")
+        args += ["%" + q["q"] + "%"] * 2
+    sql = """SELECT pu.purchase_id, pu.purchase_code, pu.purchased_on, pu.vendor_batch_label, v.name AS vendor,
+             group_concat(p.name || ' x' || l.qty, ', ') AS items, SUM(l.line_total) AS total,
+             SUM(l.qty * l.unit_cost) AS computed_total
+             FROM purchase pu LEFT JOIN vendor v ON v.vendor_id=pu.vendor_id
+             JOIN purchase_line l ON l.purchase_id=pu.purchase_id JOIN product p ON p.product_id=l.product_id"""
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " GROUP BY pu.purchase_id ORDER BY pu.purchased_on DESC, pu.purchase_id DESC"
+    return rows(db, sql, args)
 
 
 @route("POST", "/api/purchases")
@@ -463,9 +542,25 @@ def shipments(db, params, q, body):
         where.append("s.current_status=?")
         args.append(q["status"])
     if q.get("q"):
-        where.append("(s.barcode LIKE ? OR o.order_code LIKE ? OR c.name LIKE ?)")
-        args += ["%" + q["q"] + "%"] * 3
-    sql = """SELECT s.*, o.order_code, c.name AS customer, cs.name AS service, d.weight_g
+        where.append("(s.barcode LIKE ? OR o.order_code LIKE ? OR c.name LIKE ? OR s.destination_office LIKE ?)")
+        args += ["%" + q["q"] + "%"] * 4
+    if q.get("service_id"):
+        where.append("s.service_id=?")
+        args.append(q["service_id"])
+    if q.get("from"):
+        where.append("COALESCE(s.booked_on, '')>=?")
+        args.append(q["from"])
+    if q.get("to"):
+        where.append("COALESCE(s.booked_on, '9999')<=?")
+        args.append(q["to"])
+    if q.get("payment"):
+        where.append("o.payment_method=?")
+        args.append(q["payment"])
+    if q.get("linked") == "1":
+        where.append("s.order_id IS NOT NULL")
+    elif q.get("linked") == "0":
+        where.append("s.order_id IS NULL")
+    sql = """SELECT s.*, o.payment_method, o.order_code, c.name AS customer, cs.name AS service, d.weight_g
              FROM shipment s LEFT JOIN sales_order o ON o.order_id=s.order_id LEFT JOIN customer c ON c.customer_id=o.customer_id
              LEFT JOIN carrier_service cs ON cs.service_id=s.service_id LEFT JOIN shipment_dimensions d ON d.shipment_id=s.shipment_id"""
     if where:
@@ -605,8 +700,17 @@ def transactions(db, params, q, body):
         where.append("t.txn_date<=?")
         args.append(q["to"])
     if q.get("q"):
-        where.append("(t.description LIKE ? OR t.remark LIKE ?)")
-        args += ["%" + q["q"] + "%"] * 2
+        where.append("(t.description LIKE ? OR t.remark LIKE ? OR t.txn_code LIKE ?)")
+        args += ["%" + q["q"] + "%"] * 3
+    if q.get("account_id"):
+        where.append("t.account_id=?")
+        args.append(q["account_id"])
+    if q.get("min_amount"):
+        where.append("t.amount>=?")
+        args.append(to_num(q["min_amount"]))
+    if q.get("max_amount"):
+        where.append("t.amount<=?")
+        args.append(to_num(q["max_amount"]))
     sql = """SELECT t.*, c.name AS category, a.name AS account, CASE t.direction WHEN 'in' THEN t.amount ELSE -t.amount END AS signed_amount
              FROM txn t LEFT JOIN category c ON c.category_id=t.category_id LEFT JOIN account a ON a.account_id=t.account_id"""
     if where:

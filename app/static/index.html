@@ -4,13 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>BUYTOPIA ERP</title>
+<link rel="icon" href="/logo.png">
 <style>
 :root{--navy:#1E3A6E;--navy-d:#142a52;--gold:#C9A95C;--gold-l:#F5EEDB;--bg:#F4F6FA;--line:#E2E7F0;--text:#1c2433;--mut:#6b7689;--ok:#1f8a5b;--bad:#c0392b;--warn:#b7791f}
 *{box-sizing:border-box}
 body{margin:0;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:var(--text);background:var(--bg);display:flex;min-height:100vh}
 aside{width:232px;background:var(--navy);color:#dbe3f3;padding:18px 12px;position:sticky;top:0;height:100vh;display:flex;flex-direction:column;flex-shrink:0}
 aside .logo{background:#fff;border-radius:12px;padding:8px;margin-bottom:18px;text-align:center}
-aside .logo img{max-width:100%;max-height:70px;display:block;margin:auto}
+aside .logo img{max-width:100%;max-height:78px;display:block;margin:auto;mix-blend-mode:multiply}
 nav button{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:none;border:0;color:inherit;padding:10px 12px;border-radius:9px;font:inherit;cursor:pointer;margin-bottom:2px}
 nav button:hover{background:rgba(255,255,255,.08)}
 nav button.on{background:var(--gold);color:var(--navy-d);font-weight:600}
@@ -51,6 +52,10 @@ label{display:block;font-size:12px;color:var(--mut);margin-bottom:3px}
 .toast{position:fixed;bottom:20px;right:20px;background:var(--navy);color:#fff;padding:11px 18px;border-radius:10px;z-index:20;box-shadow:0 6px 20px rgba(0,0,0,.25)}
 .toast.err{background:var(--bad)}
 .items .it{display:grid;grid-template-columns:2fr 80px 110px 34px;gap:8px;margin-bottom:8px}
+.fbar{background:#f8f9fc;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:12px}
+.ffs{display:flex;flex-wrap:wrap;gap:10px}.ff{min-width:120px;flex:1 1 130px}.ff input,.ff select{padding:6px 8px}
+.chips{display:flex;gap:6px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
+th.srt{cursor:pointer;user-select:none}th.srt:hover{color:var(--navy)}
 .split{display:grid;gap:16px;grid-template-columns:1fr 1fr}
 @media(max-width:900px){
  body{flex-direction:column}
@@ -63,9 +68,9 @@ label{display:block;font-size:12px;color:var(--mut);margin-bottom:3px}
 </head>
 <body>
 <aside>
-  <div class="logo"><img src="/logo.webp" alt="BUYTOPIA"></div>
+  <div class="logo"><img src="/logo.png" alt="BUYTOPIA"></div>
   <nav id="nav"></nav>
-  <div class="foot">BUYTOPIA ERP · local database</div>
+  <div class="foot">BUYTOPIA ERP · Google Sheet database</div>
 </aside>
 <main><div id="view"></div></main>
 <div id="modal"></div>
@@ -111,6 +116,61 @@ function table(cols,data,rowAttr){
 }
 
 const VIEWS={};
+
+/* ---------- list helpers: filters, sorting, CSV export ---------- */
+const FB={},LIST={};
+const todayStr=()=>new Date().toISOString().slice(0,10);
+const daysAgo=n=>{const d=new Date();d.setDate(d.getDate()-n);return d.toISOString().slice(0,10)};
+function fbar(id,fields,apply,presets){
+  FB[id]={fields,apply};
+  const f=fields.map(x=>{
+    const i=`${id}_${x.k}`;
+    let inp;
+    if(x.type==='select')inp=`<select id="${i}" onchange="fgo('${id}')">${x.opts.map(o=>`<option value="${esc(o[0])}">${esc(o[1])}</option>`).join('')}</select>`;
+    else if(x.type==='date')inp=`<input id="${i}" type="date" onchange="fgo('${id}')">`;
+    else if(x.type==='number')inp=`<input id="${i}" type="number" step="any" placeholder="${esc(x.ph||'')}" oninput="fdeb('${id}')">`;
+    else inp=`<input id="${i}" placeholder="${esc(x.ph||'')}" oninput="fdeb('${id}')" onkeydown="if(event.key==='Enter')fgo('${id}')">`;
+    return `<div class="ff" style="${x.w?'min-width:'+x.w:''}"><label>${esc(x.label)}</label>${inp}</div>`}).join('');
+  const chips=presets?`<div class="chips"><span class="mut">Date:</span>
+    <button class="b o s" onclick="fpreset('${id}',todayStr(),todayStr())">Today</button>
+    <button class="b o s" onclick="fpreset('${id}',daysAgo(6),todayStr())">7 days</button>
+    <button class="b o s" onclick="fpreset('${id}',todayStr().slice(0,8)+'01',todayStr())">This month</button>
+    <button class="b o s" onclick="fpreset('${id}','','')">All time</button></div>`:'';
+  return `<div class="fbar">${chips}<div class="ffs">${f}</div><div class="bar" style="margin:8px 0 0"><button class="b o s" onclick="freset('${id}')">Reset filters</button><span id="${id}_sum" class="mut"></span></div></div>`;
+}
+function fvals(id){const o={};FB[id].fields.forEach(x=>{const v=document.getElementById(`${id}_${x.k}`).value;if(v!=='')o[x.k]=v});return o}
+function fqs(id){return new URLSearchParams(fvals(id)).toString()}
+function fgo(id){FB[id].apply()}
+const _t={};function fdeb(id){clearTimeout(_t[id]);_t[id]=setTimeout(()=>fgo(id),350)}
+function freset(id){FB[id].fields.forEach(x=>{document.getElementById(`${id}_${x.k}`).value=x.def||''});fgo(id)}
+function fpreset(id,a,b){const f=document.getElementById(id+'_from'),t=document.getElementById(id+'_to');if(f)f.value=a;if(t)t.value=b;fgo(id)}
+function more(id,n,def){return n>=Number(fvals(id).limit||def)?' · showing the first '+n+' — raise “Show” to see more':''}
+function fsum(id,text){const e=document.getElementById(id+'_sum');if(e)e.textContent=text}
+function plain(h){const d=document.createElement('div');d.innerHTML=h;return d.textContent.trim()}
+function listTable(id,cols,data,rowAttr,name){
+  LIST[id]={cols,data,rowAttr,name:name||id,sort:null};renderList(id);
+}
+function sortList(id,i){const L=LIST[id];L.sort=L.sort&&L.sort.i===i?{i,dir:-L.sort.dir}:{i,dir:1};renderList(id)}
+function renderList(id){
+  const L=LIST[id],host=document.getElementById(id);if(!host)return;
+  let d=[...L.data];
+  if(L.sort){const c=L.cols[L.sort.i];const f=c.s||(r=>plain(String(c.f(r))));
+    d.sort((a,b)=>{let x=f(a),y=f(b);x=x==null?'':x;y=y==null?'':y;
+      const r=(typeof x==='number'&&typeof y==='number')?x-y:String(x).localeCompare(String(y),undefined,{numeric:true});return r*L.sort.dir})}
+  if(!d.length){host.innerHTML='<p class="mut">No records match these filters.</p>';return}
+  host.innerHTML=`<div class="tw"><table><thead><tr>${L.cols.map((c,i)=>`<th class="${c.n?'n':''} srt" onclick="sortList('${id}',${i})">${c.h}${L.sort&&L.sort.i===i?(L.sort.dir>0?' ▲':' ▼'):''}</th>`).join('')}</tr></thead><tbody>${
+   d.map(r=>`<tr ${L.rowAttr?L.rowAttr(r):''}>${L.cols.map(c=>`<td class="${c.n?'n':''}">${c.f(r)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+   <p style="margin:10px 0 0"><button class="b o s" onclick="exportList('${id}')">Download CSV</button></p>`;
+}
+function exportList(id){
+  const L=LIST[id];const cols=L.cols.filter(c=>c.h);
+  const esc2=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+  const lines=[cols.map(c=>esc2(plain(c.h))).join(',')].concat(L.data.map(r=>cols.map(c=>esc2(c.x?c.x(r):plain(String(c.f(r))))).join(',')));
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/csv'}));
+  a.download=L.name+'_'+todayStr()+'.csv';a.click();
+}
+const optsFrom=(arr,k,l,all)=>[['',all]].concat(arr.map(x=>[x[k],x[l]]));
+
 /* ---------- Dashboard ---------- */
 VIEWS.dashboard=async v=>{
   const d=await api('dashboard');
@@ -138,23 +198,52 @@ let PRODUCTS=[],SERVICES=[];
 async function loadRef(){[PRODUCTS,SERVICES]=await Promise.all([api('products'),api('services')])}
 VIEWS.sales=async v=>{
   await loadRef();
-  const batches=await api('batches');
+  const [batches]=await Promise.all([api('batches')]);
   v.innerHTML=head('Sales','<button class="b g" onclick="orderForm()">+ New order</button>')+`
-  <div class="card"><div class="bar">
-   <input id="oq" placeholder="Search order, name, mobile, tracking…"><select id="os"><option value="">All statuses</option>${['new','packed','dispatched','delivered','returned','cancelled'].map(s=>`<option>${s}</option>`).join('')}</select>
-   <select id="ob"><option value="">All batches</option>${batches.map(b=>`<option value="${b.batch_id}">${esc(b.name)}</option>`).join('')}</select>
-   <button class="b" onclick="loadOrders()">Search</button></div><div id="ol"></div></div>`;
-  $('#oq').onkeydown=e=>{if(e.key==='Enter')loadOrders()};
-  await loadOrders();
+  <div class="card"><div class="bar"><button class="b s" id="tab_o" onclick="salesTab('o')">Orders</button><button class="b o s" id="tab_r" onclick="salesTab('r')">Returns</button></div>
+  <div id="stab"></div></div>`;
+  window._batches=batches;salesTab('o');
 };
+function salesTab(t){
+  $('#tab_o').className='b s'+(t==='o'?'':' o');$('#tab_r').className='b s'+(t==='r'?'':' o');
+  const prod=optsFrom(PRODUCTS,'product_id','name','All products');
+  if(t==='o'){
+    $('#stab').innerHTML=fbar('so',[
+      {k:'q',label:'Search',ph:'order, name, mobile, tracking',w:'220px'},
+      {k:'from',label:'From',type:'date'},{k:'to',label:'To',type:'date'},
+      {k:'status',label:'Status',type:'select',opts:[['','All'],...['new','packed','dispatched','delivered','returned','cancelled'].map(s=>[s,s])]},
+      {k:'payment',label:'Payment',type:'select',opts:[['','All'],['COD','COD'],['PREPAID','Prepaid']]},
+      {k:'service_id',label:'Parcel type',type:'select',opts:optsFrom(SERVICES,'service_id','name','All')},
+      {k:'product_id',label:'Product',type:'select',opts:prod},
+      {k:'batch_id',label:'Batch',type:'select',opts:optsFrom(window._batches,'batch_id','name','All batches')},
+      {k:'has_tracking',label:'Tracking',type:'select',opts:[['','Any'],['1','Has tracking'],['0','No tracking yet']]},
+      {k:'min_amount',label:'Min ₹',type:'number'},{k:'max_amount',label:'Max ₹',type:'number'},
+      {k:'limit',label:'Show',type:'select',opts:[['200','200'],['500','500'],['1000','1000'],['5000','All (up to 5000)']]}],loadOrders,true)+'<div id="so"></div>';
+    loadOrders();
+  }else{
+    $('#stab').innerHTML=fbar('sr',[
+      {k:'q',label:'Search',ph:'return code, customer, order',w:'220px'},{k:'from',label:'From',type:'date'},{k:'to',label:'To',type:'date'},
+      {k:'product_id',label:'Product',type:'select',opts:prod},
+      {k:'linked',label:'Linked to order',type:'select',opts:[['','Any'],['1','Linked'],['0','Not linked']]}],loadReturns,true)+'<div id="sr"></div>';
+    loadReturns();
+  }
+}
 async function loadOrders(){
-  const q=new URLSearchParams({q:val('oq'),status:val('os'),batch_id:val('ob'),limit:150});
-  const data=await api('orders?'+q);
-  $('#ol').innerHTML=table([
-   {h:'Order',f:r=>esc(r.order_code)},{h:'Date',f:r=>fmt(r.ordered_at)},{h:'Customer',f:r=>esc(r.customer)+'<br><span class="mut">'+esc(r.mobile)+'</span>'},
-   {h:'Items',f:r=>esc(r.items)},{h:'Pay',f:r=>esc(r.payment_method)},{h:'Service',f:r=>esc(r.service||'')},
-   {h:'Amount',n:1,f:r=>inr(r.amount)},{h:'Profit',n:1,f:r=>inr(r.amount-r.cost)},{h:'Status',f:r=>tag(r.status)}],data,
-   r=>`class="click" onclick="orderDetail(${r.order_id})"`)+`<p class="mut">Showing latest ${data.length} matches.</p>`;
+  const q=fqs('so');const data=await api('orders?'+(q?q+'&':'')+(fvals('so').limit?'':'limit=200'));
+  const amt=data.reduce((a,r)=>a+(r.amount||0),0),cost=data.reduce((a,r)=>a+(r.cost||0),0);
+  fsum('so',`${data.length} orders · sales ${inr(amt)} · profit ${inr(amt-cost)}`+more('so',data.length,200));
+  listTable('so',[
+   {h:'Order',f:r=>esc(r.order_code),s:r=>r.order_code},{h:'Date',f:r=>fmt(r.ordered_at),s:r=>r.ordered_at},{h:'Customer',f:r=>esc(r.customer)+'<br><span class="mut">'+esc(r.mobile)+'</span>',s:r=>r.customer},
+   {h:'Items',f:r=>esc(r.items)},{h:'Pay',f:r=>esc(r.payment_method),s:r=>r.payment_method},{h:'Service',f:r=>esc(r.service||''),s:r=>r.service||''},
+   {h:'Amount',n:1,f:r=>inr(r.amount),s:r=>r.amount},{h:'Profit',n:1,f:r=>inr(r.amount-r.cost),s:r=>r.amount-r.cost},{h:'Status',f:r=>tag(r.status),s:r=>r.status}],data,
+   r=>`class="click" onclick="orderDetail(${r.order_id})"`,'orders');
+}
+async function loadReturns(){
+  const data=await api('returns?'+fqs('sr'));
+  fsum('sr',`${data.length} returns · reversed ${inr(data.reduce((a,r)=>a+r.return_amount,0))} · return cost ${inr(data.reduce((a,r)=>a+r.return_cost,0))}`);
+  listTable('sr',[{h:'Code',f:r=>esc(r.return_code)},{h:'Date',f:r=>fmt(r.returned_at),s:r=>r.returned_at},{h:'Customer',f:r=>esc(r.customer||'')},{h:'Product',f:r=>esc(r.product)},
+   {h:'Qty',n:1,f:r=>r.qty,s:r=>r.qty},{h:'Amount',n:1,f:r=>inr(r.return_amount),s:r=>r.return_amount},{h:'Return cost',n:1,f:r=>inr(r.return_cost),s:r=>r.return_cost},
+   {h:'Order',f:r=>r.order_id?`<a href="#" onclick="orderDetail(${r.order_id});return false">${esc(r.order_code)}</a>`:'<span class="mut">not linked</span>',s:r=>r.order_code||''}],data,null,'returns');
 }
 function itemRow(){
   return `<div class="it"><select class="ip" onchange="itemPrice(this)">${PRODUCTS.filter(p=>p.is_active).map(p=>`<option value="${p.product_id}" data-price="${p.selling_price}">${esc(p.name)} (stock ${p.stock})</option>`).join('')}</select>
@@ -219,12 +308,16 @@ async function saveReturn(id){await act(async()=>{await api(`orders/${id}/return
 
 /* ---------- Customers ---------- */
 VIEWS.customers=async v=>{
-  v.innerHTML=head('Customers','<button class="b g" onclick="customerForm()">+ New customer</button>')+`<div class="card"><div class="bar"><input id="cq" placeholder="Search name, mobile, code…"><button class="b" onclick="loadCustomers()">Search</button></div><div id="cl"></div></div>`;
-  $('#cq').onkeydown=e=>{if(e.key==='Enter')loadCustomers()};loadCustomers();
+  v.innerHTML=head('Customers','<button class="b g" onclick="customerForm()">+ New customer</button>')+`<div class="card">${fbar('cu',[
+   {k:'q',label:'Search',ph:'name, mobile, code',w:'220px'},{k:'city',label:'City contains'},{k:'pincode',label:'Pincode starts'},
+   {k:'min_orders',label:'Min orders',type:'number'},{k:'max_orders',label:'Max orders',type:'number'},{k:'min_spent',label:'Min spent ₹',type:'number'}],loadCustomers)}<div id="cu"></div></div>`;
+  loadCustomers();
 };
 async function loadCustomers(){
-  const d=await api('customers?q='+encodeURIComponent(val('cq')));
-  $('#cl').innerHTML=table([{h:'Code',f:r=>esc(r.customer_code)},{h:'Name',f:r=>esc(r.name)},{h:'Mobile',f:r=>esc(r.mobile)},{h:'City',f:r=>esc(r.city||'')},{h:'Orders',n:1,f:r=>r.orders}],d,r=>`class="click" onclick="customerDetail(${r.customer_id})"`);
+  const d=await api('customers?'+fqs('cu'));
+  fsum('cu',`${d.length} customers (max 300 shown)`);
+  listTable('cu',[{h:'Code',f:r=>esc(r.customer_code)},{h:'Name',f:r=>esc(r.name),s:r=>r.name},{h:'Mobile',f:r=>esc(r.mobile)},{h:'City',f:r=>esc(r.city||''),s:r=>r.city||''},{h:'Pincode',f:r=>esc(r.pincode||'')},
+   {h:'Orders',n:1,f:r=>r.orders,s:r=>r.orders},{h:'Spent',n:1,f:r=>inr(r.spent),s:r=>r.spent},{h:'Last order',f:r=>fmt(r.last_order).slice(0,10),s:r=>r.last_order||''}],d,r=>`class="click" onclick="customerDetail(${r.customer_id})"`,'customers');
 }
 function customerForm(){
   modal(`<h2>New customer</h2><div class="row"><div><label>Name *</label><input id="c_n"></div><div><label>Mobile *</label><input id="c_m"></div><div><label>Alternate</label><input id="c_a"></div></div>
@@ -243,13 +336,21 @@ async function customerDetail(id){
 
 /* ---------- Products ---------- */
 VIEWS.products=async v=>{
-  const d=await api('products');
-  v.innerHTML=head('Products & stock','<button class="b g" onclick="productForm()">+ New product</button>')+`<div class="card">${table([
-   {h:'Code',f:r=>esc(r.product_code)},{h:'Product',f:r=>esc(r.name)},{h:'Cost',n:1,f:r=>inr(r.standard_cost)},{h:'Selling',n:1,f:r=>inr(r.selling_price)},{h:'MRP',n:1,f:r=>inr(r.mrp)},
-   {h:'On hand',n:1,f:r=>`<b class="${r.stock<=0?'neg':r.stock<=r.low_stock_limit?'':'pos'}">${r.stock}</b>`},
-   {h:'',f:r=>`<button class="b o s" onclick="adjustForm(${r.product_id},'${esc(r.name).replace(/'/g,'')}')">Adjust stock</button> <button class="b o s" onclick="priceForm(${r.product_id})">Edit</button>`}],d)}</div>`;
-  window._prods=d;
+  const d=await api('products');window._prods=d;
+  v.innerHTML=head('Products & stock','<button class="b g" onclick="productForm()">+ New product</button>')+`<div class="card">${fbar('pr',[
+   {k:'q',label:'Search',ph:'name or code',w:'220px'},{k:'stock',label:'Stock',type:'select',opts:[['','All'],['low','Low (at or below limit)'],['neg','Zero or negative'],['ok','Healthy']]},
+   {k:'active',label:'Active',type:'select',opts:[['1','Active only'],['','All'],['0','Inactive only']],def:'1'}],filterProducts)}<div id="pr"></div></div>`;
+  document.getElementById('pr_active').value='1';filterProducts();
 };
+function filterProducts(){
+  const f=fvals('pr'),q=(f.q||'').toLowerCase();
+  const d=window._prods.filter(p=>(!q||p.name.toLowerCase().includes(q)||p.product_code.toLowerCase().includes(q))
+    &&(!f.active||String(p.is_active)===f.active)&&(!f.stock||(f.stock==='low'?p.stock<=p.low_stock_limit:f.stock==='neg'?p.stock<=0:p.stock>p.low_stock_limit)));
+  fsum('pr',`${d.length} products · stock value ${inr(d.reduce((a,p)=>a+p.stock*p.standard_cost,0))}`);
+  listTable('pr',[{h:'Code',f:r=>esc(r.product_code),s:r=>Number(r.product_code)},{h:'Product',f:r=>esc(r.name),s:r=>r.name},{h:'Cost',n:1,f:r=>inr(r.standard_cost),s:r=>r.standard_cost},{h:'Selling',n:1,f:r=>inr(r.selling_price),s:r=>r.selling_price},{h:'MRP',n:1,f:r=>inr(r.mrp),s:r=>r.mrp},
+   {h:'On hand',n:1,f:r=>`<b class="${r.stock<=0?'neg':r.stock<=r.low_stock_limit?'':'pos'}">${r.stock}</b>`,s:r=>r.stock},
+   {h:'',f:r=>`<button class="b o s" onclick="adjustForm(${r.product_id},'${esc(r.name).replace(/'/g,'')}')">Adjust stock</button> <button class="b o s" onclick="priceForm(${r.product_id})">Edit</button>`}],d,null,'products');
+}
 function productForm(){
   modal(`<h2>New product</h2><div class="row"><div><label>Name *</label><input id="p_n"></div><div><label>Cost</label><input id="p_c" type="number"></div><div><label>Selling price</label><input id="p_s" type="number"></div><div><label>MRP</label><input id="p_m" type="number"></div><div><label>Opening qty</label><input id="p_o" type="number" value="0"></div></div>
   <div class="bar"><button class="b g" onclick="saveProduct()">Save</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
@@ -269,11 +370,19 @@ async function saveAdjust(id){await act(async()=>{await api('stock/adjust','POST
 
 /* ---------- Purchase ---------- */
 VIEWS.purchase=async v=>{
-  const d=await api('purchases');
-  v.innerHTML=head('Purchase','<button class="b g" onclick="purchaseForm()">+ New purchase</button>')+`<div class="card">${table([
-   {h:'Code',f:r=>esc(r.purchase_code)},{h:'Date',f:r=>esc(r.purchased_on)},{h:'Vendor',f:r=>esc(r.vendor||'')},{h:'Items',f:r=>esc(r.items)},{h:'Note',f:r=>esc(r.vendor_batch_label||'')},
-   {h:'Paid',n:1,f:r=>inr(r.total)+(Math.abs(r.total-r.computed_total)>1?`<br><span class="mut" title="qty × unit cost">calc ${inr(r.computed_total)}</span>`:'')}],d)}</div>`;
+  await loadRef();const vs=await api('vendors');
+  v.innerHTML=head('Purchase','<button class="b g" onclick="purchaseForm()">+ New purchase</button>')+`<div class="card">${fbar('pu',[
+   {k:'q',label:'Search',ph:'code or batch note',w:'200px'},{k:'from',label:'From',type:'date'},{k:'to',label:'To',type:'date'},
+   {k:'vendor_id',label:'Vendor',type:'select',opts:optsFrom(vs,'vendor_id','name','All vendors')},
+   {k:'product_id',label:'Product',type:'select',opts:optsFrom(PRODUCTS,'product_id','name','All products')}],loadPurchases,true)}<div id="pu"></div></div>`;
+  loadPurchases();
 };
+async function loadPurchases(){
+  const d=await api('purchases?'+fqs('pu'));
+  fsum('pu',`${d.length} purchases · paid ${inr(d.reduce((a,r)=>a+r.total,0))}`);
+  listTable('pu',[{h:'Code',f:r=>esc(r.purchase_code)},{h:'Date',f:r=>esc(r.purchased_on),s:r=>r.purchased_on},{h:'Vendor',f:r=>esc(r.vendor||''),s:r=>r.vendor||''},{h:'Items',f:r=>esc(r.items)},{h:'Note',f:r=>esc(r.vendor_batch_label||'')},
+   {h:'Paid',n:1,f:r=>inr(r.total)+(Math.abs(r.total-r.computed_total)>1?`<br><span class="mut" title="qty × unit cost">calc ${inr(r.computed_total)}</span>`:''),s:r=>r.total}],d,null,'purchases');
+}
 async function purchaseForm(){
   await act(async()=>{
     await loadRef();const vs=await api('vendors');
@@ -319,14 +428,22 @@ async function activateBatch(id){await act(async()=>{await api(`batches/${id}/ac
 
 /* ---------- Tracking ---------- */
 VIEWS.tracking=async v=>{
-  v.innerHTML=head('Tracking','<button class="b o" onclick="importForm()">Import status CSV</button>')+`<div class="card"><div class="bar">
-  <input id="tq" placeholder="Barcode, order, customer…"><select id="ts"><option value="">All</option><option>Delivered</option><option>Not Delivered</option><option>In Transit</option></select><button class="b" onclick="loadShip()">Search</button></div><div id="tl"></div></div>`;
-  $('#tq').onkeydown=e=>{if(e.key==='Enter')loadShip()};loadShip();
+  await loadRef();
+  v.innerHTML=head('Tracking','<button class="b o" onclick="importForm()">Import status CSV</button>')+`<div class="card">${fbar('tr',[
+   {k:'q',label:'Search',ph:'barcode, order, customer, destination',w:'240px'},{k:'from',label:'Booked from',type:'date'},{k:'to',label:'Booked to',type:'date'},
+   {k:'status',label:'Status',type:'select',opts:[['','All'],['Delivered','Delivered'],['Not Delivered','Not Delivered'],['In Transit','In Transit']]},
+   {k:'service_id',label:'Parcel type',type:'select',opts:optsFrom(SERVICES,'service_id','name','All')},
+   {k:'payment',label:'Payment',type:'select',opts:[['','All'],['COD','COD'],['PREPAID','Prepaid']]},
+   {k:'linked',label:'Order link',type:'select',opts:[['','Any'],['1','Linked'],['0','No order']]},
+   {k:'limit',label:'Show',type:'select',opts:[['300','300'],['1000','1000'],['5000','All']]}],loadShip,true)}<div id="tr"></div></div>`;
+  loadShip();
 };
 async function loadShip(){
-  const d=await api('shipments?'+new URLSearchParams({q:val('tq'),status:val('ts')}));
-  $('#tl').innerHTML=table([{h:'Barcode',f:r=>esc(r.barcode)},{h:'Order',f:r=>esc(r.order_code||'')},{h:'Customer',f:r=>esc(r.customer||'')},{h:'Destination',f:r=>esc(r.destination_office||'')},
-   {h:'Status',f:r=>r.current_status?tag(r.current_status):''},{h:'Last event',f:r=>esc(r.last_event_text||'')}],d,r=>`class="click" onclick="shipEvents(${r.shipment_id},'${esc(r.barcode)}')"`);
+  const d=await api('shipments?'+fqs('tr'));
+  const c={};d.forEach(r=>c[r.current_status||'No status']=(c[r.current_status||'No status']||0)+1);
+  fsum('tr',`${d.length} parcels · `+Object.entries(c).map(([k,n])=>k+' '+n).join(' · ')+more('tr',d.length,300));
+  listTable('tr',[{h:'Barcode',f:r=>esc(r.barcode)},{h:'Booked',f:r=>esc(r.booked_on||''),s:r=>r.booked_on||''},{h:'Order',f:r=>esc(r.order_code||''),s:r=>r.order_code||''},{h:'Customer',f:r=>esc(r.customer||''),s:r=>r.customer||''},{h:'Destination',f:r=>esc(r.destination_office||''),s:r=>r.destination_office||''},
+   {h:'Status',f:r=>r.current_status?tag(r.current_status):'',s:r=>r.current_status||''},{h:'Last event',f:r=>esc(r.last_event_text||'')}],d,r=>`class="click" onclick="shipEvents(${r.shipment_id},'${esc(r.barcode)}')"`,'tracking');
 }
 async function shipEvents(id,code){
   await act(async()=>{const e=await api(`shipments/${id}/events`);
@@ -343,14 +460,22 @@ VIEWS.finance=async v=>{
   const [acc,cats]=await Promise.all([api('accounts'),api('categories')]);window._cats=cats;
   v.innerHTML=head('Finance','<button class="b g" onclick="txnForm()">+ New entry</button>')+`
   <div class="grid">${acc.map(a=>`<div class="stat"><div class="l">${esc(a.name)} balance</div><div class="v">${inr(a.balance)}</div></div>`).join('')}</div>
-  <div class="card"><div class="bar"><input id="fq" placeholder="Search description…"><select id="fc"><option value="">All categories</option>${cats.map(c=>`<option value="${c.category_id}">${esc(c.name)}</option>`).join('')}</select>
-  <select id="fs"><option value="">Done + pending</option><option value="done">Done</option><option value="pending">Pending</option></select><button class="b" onclick="loadTxn()">Filter</button></div><div id="fl"></div></div>`;
+  <div class="card">${fbar('fi',[
+   {k:'q',label:'Search',ph:'description, remark, code',w:'220px'},{k:'from',label:'From',type:'date'},{k:'to',label:'To',type:'date'},
+   {k:'direction',label:'Type',type:'select',opts:[['','All'],['in','Income'],['out','Expense']]},
+   {k:'category_id',label:'Category',type:'select',opts:optsFrom(cats,'category_id','name','All categories')},
+   {k:'account_id',label:'Account',type:'select',opts:optsFrom(acc,'account_id','name','All accounts')},
+   {k:'status',label:'Status',type:'select',opts:[['','Done + pending'],['done','Done'],['pending','Pending']]},
+   {k:'min_amount',label:'Min ₹',type:'number'},{k:'max_amount',label:'Max ₹',type:'number'},
+   {k:'limit',label:'Show',type:'select',opts:[['300','300'],['1000','1000'],['5000','All']]}],loadTxn,true)}<div id="fi"></div></div>`;
   loadTxn();
 };
 async function loadTxn(){
-  const d=await api('transactions?'+new URLSearchParams({q:val('fq'),category_id:val('fc'),status:val('fs'),limit:300}));
-  $('#fl').innerHTML=table([{h:'Code',f:r=>esc(r.txn_code)},{h:'Date',f:r=>esc(r.txn_date)},{h:'Category',f:r=>esc(r.category||'')},{h:'Description',f:r=>esc(r.description||'')+(r.remark?`<br><span class="mut">${esc(r.remark)}</span>`:'')},
-   {h:'Amount',n:1,f:r=>`<b class="${r.signed_amount<0?'neg':'pos'}">${inr(r.signed_amount)}</b>`},{h:'Status',f:r=>r.status==='pending'?`${tag('pending')} <button class="b o s" onclick="markDone(${r.txn_id})">Mark done</button>`:tag('done')}],d);
+  const d=await api('transactions?'+fqs('fi'));
+  const inc=d.filter(r=>r.direction==='in'&&r.status==='done').reduce((a,r)=>a+r.amount,0),exp=d.filter(r=>r.direction==='out'&&r.status==='done').reduce((a,r)=>a+r.amount,0);
+  fsum('fi',`${d.length} entries · income ${inr(inc)} · expense ${inr(exp)} · net ${inr(inc-exp)} (done only)`+more('fi',d.length,300));
+  listTable('fi',[{h:'Code',f:r=>esc(r.txn_code)},{h:'Date',f:r=>esc(r.txn_date),s:r=>r.txn_date},{h:'Category',f:r=>esc(r.category||''),s:r=>r.category||''},{h:'Description',f:r=>esc(r.description||'')+(r.remark?`<br><span class="mut">${esc(r.remark)}</span>`:''),s:r=>r.description||''},
+   {h:'Amount',n:1,f:r=>`<b class="${r.signed_amount<0?'neg':'pos'}">${inr(r.signed_amount)}</b>`,s:r=>r.signed_amount},{h:'Status',f:r=>r.status==='pending'?`${tag('pending')} <button class="b o s" onclick="markDone(${r.txn_id})">Mark done</button>`:tag('done'),s:r=>r.status}],d,null,'ledger');
 }
 async function markDone(id){await act(async()=>{await api('transactions/'+id,'PATCH',{status:'done'});toast('Marked done');loadTxn()})}
 function txnForm(){
@@ -365,14 +490,26 @@ async function saveTxn(){await act(async()=>{await api('transactions','POST',{di
 
 /* ---------- Loans ---------- */
 VIEWS.loans=async v=>{
-  const d=await api('loans');
-  const bal=l=>l.disbursed-l.repaid;
+  window._loans=await api('loans');
   v.innerHTML=head('Loans','<button class="b g" onclick="loanForm()">+ New loan</button>')+`<div class="card">
-  <p class="mut">Each loan posts to the cash ledger once. Balances are calculated, never typed.</p>${table([
-   {h:'Code',f:r=>esc(r.loan_code)},{h:'Party',f:r=>esc(r.party)},{h:'Direction',f:r=>r.direction==='borrowed'?'We borrowed':'We lent'},
-   {h:'Principal',n:1,f:r=>inr(r.disbursed)},{h:'Repaid',n:1,f:r=>inr(r.repaid)},{h:'Outstanding',n:1,f:r=>`<b>${inr(bal(r))}</b>`},{h:'Status',f:r=>tag(r.status)},
-   {h:'',f:r=>`<button class="b o s" onclick="repayForm(${r.loan_id},'${esc(r.party).replace(/'/g,'')}')">Record repayment</button>`}],d)}</div>`;
+  <p class="mut">Each loan posts to the cash ledger once. Balances are calculated, never typed.</p>${fbar('lo',[
+   {k:'q',label:'Search party',w:'200px'},{k:'direction',label:'Direction',type:'select',opts:[['','All'],['borrowed','We borrowed'],['lent','We lent']]},
+   {k:'status',label:'Status',type:'select',opts:[['','All'],['open','Open'],['closed','Closed']]}],filterLoans)}<div id="lo"></div></div>`;
+  filterLoans();
 };
+function filterLoans(){
+  const f=fvals('lo'),q=(f.q||'').toLowerCase();
+  const d=window._loans.filter(l=>(!q||l.party.toLowerCase().includes(q))&&(!f.direction||l.direction===f.direction)&&(!f.status||l.status===f.status));
+  const bal=l=>l.disbursed-l.repaid;
+  fsum('lo',`${d.length} loans · outstanding ${inr(d.reduce((a,l)=>a+bal(l),0))}`);
+  listTable('lo',[{h:'Code',f:r=>esc(r.loan_code)},{h:'Party',f:r=>esc(r.party),s:r=>r.party},{h:'Direction',f:r=>r.direction==='borrowed'?'We borrowed':'We lent',s:r=>r.direction},
+   {h:'Principal',n:1,f:r=>inr(r.disbursed),s:r=>r.disbursed},{h:'Repaid',n:1,f:r=>inr(r.repaid),s:r=>r.repaid},{h:'Outstanding',n:1,f:r=>`<b>${inr(bal(r))}</b>`,s:bal},{h:'Status',f:r=>tag(r.status),s:r=>r.status},
+   {h:'',f:r=>`<button class="b o s" onclick="repayForm(${r.loan_id},'${esc(r.party).replace(/'/g,'')}')">Record repayment</button> <button class="b o s" onclick="loanHistory(${r.loan_id},'${esc(r.party).replace(/'/g,'')}')">History</button>`}],d,null,'loans');
+}
+async function loanHistory(id,name){
+  await act(async()=>{const e=await api(`loans/${id}/entries`);
+    modal(`<h2>${esc(name)} — entries</h2>${table([{h:'Date',f:r=>esc(r.txn_date)},{h:'Type',f:r=>r.loan_role==='repayment'?'Repayment':'Principal'},{h:'Direction',f:r=>r.direction==='in'?'Money in':'Money out'},{h:'Amount',n:1,f:r=>inr(r.amount)},{h:'Status',f:r=>tag(r.status)}],e)}<div class="bar" style="margin-top:12px"><button class="b o" onclick="closeModal()">Close</button></div>`)});
+}
 function loanForm(){
   modal(`<h2>New loan</h2><div class="row"><div><label>Person / company *</label><input id="l_p"></div><div><label>Direction</label><select id="l_d"><option value="borrowed">We borrowed (money in)</option><option value="lent">We lent (money out)</option></select></div>
   <div><label>Amount *</label><input id="l_a" type="number"></div><div><label>Date</label><input id="l_t" type="date" value="${new Date().toISOString().slice(0,10)}"></div></div>
