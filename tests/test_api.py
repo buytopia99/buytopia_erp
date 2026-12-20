@@ -126,15 +126,14 @@ check("loan entries (1000 in, 400+600 repaid, 50 more)", len(call("GET", f"loans
 
 # ---------- batches, scans, tracking ----------
 s, b = call("POST", "batches", {"name": "QA batch", "activate": True})
-check("batch active", s == 200 and b["is_active"] == 1)
-check("only one active batch", len([x for x in call("GET", "batches")[1] if x["is_active"]]) == 1)
+check("old batch api still works", s == 200 and b["is_active"] == 1)
 s, o3 = call("POST", "orders", {"customer_name": "Scan Test", "mobile": "9222222222", "payment_method": "COD", "service_id": 1, "items": [{"product_id": 3, "qty": 1}]})
-check("order joins active batch", call("GET", f"orders/{o3['order_id']}")[1]["batch"] == "QA batch")
+check("new orders no longer join a batch", call("GET", f"orders/{o3['order_id']}")[1]["batch"] is None)
 check("scan ok", call("POST", "scan", {"barcode": "el111222333in", "order_code": o3["order_code"]})[0] == 200)
 check("scan duplicate rejected", call("POST", "scan", {"barcode": "EL111222333IN"})[0] == 400)
 check("scan bad format rejected", call("POST", "scan", {"barcode": "12345"})[0] == 400)
 check("scan unknown order rejected", call("POST", "scan", {"barcode": "EL999888777IN", "order_code": "NOPE"})[0] == 404)
-s, d = call("GET", "export/courier?batch_id=" + str(b["batch_id"]))
+s, d = call("GET", "export/courier?from=2020-01-01")
 check("courier export", s == 200 and isinstance(d, str) and "EL111222333IN" in d)
 check("scan marks dispatched", call("GET", f"orders/{o3['order_id']}")[1]["status"] == "dispatched")
 csv = "Article Number,Status,Last Event\nEL111222333IN,Delivered,Item Delivered at Test SO on 20/12/2026 10:00:00\n"
@@ -195,6 +194,21 @@ check("labels endpoint", s == 200 and lb["orders"][0]["order_code"] == od["order
 check("first tracking ok", call("POST", "scan", {"barcode": "EL999000111IN", "order_code": od["order_code"]})[0] == 200)
 check("second tracking on same order rejected", call("POST", "scan", {"barcode": "EL999000222IN", "order_code": od["order_code"]})[0] == 400)
 check("scanned order drops out of unscanned labels", all(o["order_id"] != od["order_id"] for o in call("GET", "labels?unscanned=1")[1]["orders"]))
+
+# ---------- dispatch queue and draft scanning ----------
+ids = []
+for n in (1, 2):
+    s, x = call("POST", "orders", {"customer_name": f"Queue {n}", "mobile": f"98000000{n}0", "payment_method": "COD", "items": [{"product_id": 7, "qty": 1}]})
+    ids.append(x)
+check("move to dispatch", call("POST", "orders/move-dispatch", {"order_ids": [x["order_id"] for x in ids]})[1] == {"moved": 2, "skipped": 0})
+check("move again skips", call("POST", "orders/move-dispatch", {"order_ids": [ids[0]["order_id"]]})[1]["skipped"] == 1)
+check("queue labels", {o["order_code"] for o in call("GET", "labels?queue=1")[1]["orders"]} >= {x["order_code"] for x in ids})
+check("move back to new", call("POST", "orders/move-dispatch", {"order_ids": [ids[1]["order_id"]], "to": "new"})[1]["moved"] == 1)
+s, r = call("POST", "scan/bulk", {"pairs": [{"order_code": ids[0]["order_code"], "barcode": "EL555000001IN"}, {"order_code": ids[1]["order_code"], "barcode": "EL555000002IN"}]})
+check("bulk scan rejects order outside queue, atomically", s == 400 and call("GET", f"orders/{ids[0]['order_id']}")[1]["status"] == "packed", str(r))
+s, r = call("POST", "scan/bulk", {"pairs": [{"order_code": ids[0]["order_code"], "barcode": "EL555000001IN"}]})
+check("bulk scan saves", s == 200 and call("GET", f"orders/{ids[0]['order_id']}")[1]["status"] == "dispatched", str(r))
+check("bulk scan duplicate tracking rejected", call("POST", "scan/bulk", {"pairs": [{"order_code": ids[1]["order_code"], "barcode": "EL555000001IN"}]})[0] == 400)
 
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")

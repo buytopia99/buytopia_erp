@@ -324,7 +324,7 @@ def order_create(db, params, q, body):
         need(body, "customer_name", "mobile")
         cid, aid = make_customer(db, body["customer_name"], body["mobile"], body.get("alt_mobile"), body.get("address"))
     code = next_code(db, "ORD")
-    batch = body.get("batch_id") or (one(db, "SELECT batch_id FROM dispatch_batch WHERE is_active=1") or {}).get("batch_id")
+    batch = body.get("batch_id") or None  # dispatch batches are retired; kept only on old orders
     cur = db.execute("INSERT INTO sales_order (order_code, customer_id, address_id, ordered_at, payment_method, service_id, batch_id, status, notes) VALUES (?,?,?,?,?,?,?,?,?)",
                      (code, cid, aid, now(), body["payment_method"], body.get("service_id"), batch, "new", body.get("notes")))
     oid = cur.lastrowid
@@ -556,6 +556,50 @@ def scan(db, params, q, body):
     return {"ok": True, "barcode": barcode}
 
 
+@route("POST", "/api/orders/move-dispatch")
+def move_dispatch(db, params, q, body):
+    """Put orders into the dispatch queue (status 'packed') or send them back to 'new'."""
+    ids = [int(x) for x in (body.get("order_ids") or [])][:2000]
+    if not ids:
+        raise ApiError("select at least one order")
+    to = body.get("to", "packed")
+    if to not in ("packed", "new"):
+        raise ApiError("invalid target")
+    frm = "new" if to == "packed" else "packed"
+    moved = skipped = 0
+    for oid in ids:
+        o = one(db, "SELECT status FROM sales_order WHERE order_id=?", (oid,))
+        busy = to == "new" and one(db, "SELECT 1 AS x FROM shipment WHERE order_id=?", (oid,))
+        if not o or o["status"] != frm or busy:
+            skipped += 1
+            continue
+        db.execute("UPDATE sales_order SET status=? WHERE order_id=?", (to, oid))
+        moved += 1
+    return {"moved": moved, "skipped": skipped}
+
+
+@route("POST", "/api/scan/bulk")
+def scan_bulk(db, params, q, body):
+    """Save drafted (order ID, tracking ID) pairs. All-or-nothing; each order must be in the dispatch queue."""
+    pairs = body.get("pairs") or []
+    if not pairs:
+        raise ApiError("nothing to save")
+    if len(pairs) > 500:
+        raise ApiError("save at most 500 pairs at a time")
+    for i, pr in enumerate(pairs, start=1):
+        code = str(pr.get("order_code") or "").strip()
+        o = one(db, "SELECT status FROM sales_order WHERE order_code=?", (code,))
+        try:
+            if not o:
+                raise ApiError("order not found: " + code, 404)
+            if o["status"] != "packed":
+                raise ApiError(f"order {code} is not in the dispatch queue (status {o['status']})")
+            scan(db, {}, {}, {"barcode": pr.get("barcode"), "order_code": code})
+        except ApiError as e:
+            raise ApiError(f"pair {i} ({code} / {pr.get('barcode')}): {e}")
+    return {"saved": len(pairs)}
+
+
 @route("GET", "/api/labels")
 def labels(db, params, q, body):
     """Everything needed to print 4x6 bills/labels for a batch, or for specific orders."""
@@ -568,6 +612,9 @@ def labels(db, params, q, body):
         if q.get("batch_id"):
             where.append("o.batch_id=?")
             args.append(q["batch_id"])
+        if q.get("queue") == "1":
+            where = ["o.status='packed'"]
+            q = dict(q, unscanned="1")
         if q.get("unscanned") == "1":
             where.append("NOT EXISTS (SELECT 1 FROM shipment s WHERE s.order_id=o.order_id)")
     orders = rows(db, f"""SELECT o.order_id, o.order_code, o.payment_method, sv.name AS service, c.name, c.mobile,
@@ -693,6 +740,12 @@ def export_courier(db, params, q, body):
     if q.get("batch_id"):
         sql += " AND o.batch_id=?"
         args.append(q["batch_id"])
+    if q.get("from"):
+        sql += " AND s.booked_on>=?"
+        args.append(q["from"])
+    if q.get("to"):
+        sql += " AND s.booked_on<=?"
+        args.append(q["to"])
     sql += " ORDER BY o.ordered_at"
     out = io.StringIO()
     w = csv.writer(out)
