@@ -386,9 +386,9 @@ function sampleRows(){
    ['Joseph Mathew','9995001234','','Puthenpurayil, Kottayam PO','Kottayam','686001','Kerala',n(2),'1','COD','449','Speed Post','']];
 }
 function downloadBlob(name,blob){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click()}
-function downloadSampleCSV(){
+function downloadSampleCSV(rows=sampleRows(),file='buytopia_orders_sample.csv'){
   const q=v=>'"'+String(v).replace(/"/g,'""')+'"';
-  downloadBlob('buytopia_orders_sample.csv',new Blob(['\ufeff'+sampleRows().map(r=>r.map(q).join(',')).join('\r\n')],{type:'text/csv'}));
+  downloadBlob(file,new Blob(['\ufeff'+rows.map(r=>r.map(q).join(',')).join('\r\n')],{type:'text/csv'}));
 }
 /* minimal zip + xlsx writer/reader (no libraries) */
 const CRC=(()=>{const t=[];for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
@@ -408,11 +408,11 @@ function makeZip(files){
   return new Blob([...parts,...cd,end],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
 }
 function colName(i){let s='';i++;while(i>0){const m=(i-1)%26;s=String.fromCharCode(65+m)+s;i=Math.floor((i-1)/26)}return s}
-function downloadSampleXLSX(){
+function downloadSampleXLSX(data=sampleRows(),file='buytopia_orders_sample.xlsx'){
   const x=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-  const rows=sampleRows().map((r,ri)=>`<row r="${ri+1}">${r.map((v,ci)=>`<c r="${colName(ci)}${ri+1}" t="inlineStr"${ri===0?' s="1"':''}><is><t>${x(v)}</t></is></c>`).join('')}</row>`).join('');
-  const cols='<cols>'+IMPORT_COLS.map((_,i)=>`<col min="${i+1}" max="${i+1}" width="${i===3?38:18}" customWidth="1"/>`).join('')+'</cols>';
-  downloadBlob('buytopia_orders_sample.xlsx',makeZip([
+  const rows=data.map((r,ri)=>`<row r="${ri+1}">${r.map((v,ci)=>`<c r="${colName(ci)}${ri+1}" t="inlineStr"${ri===0?' s="1"':''}><is><t>${x(v)}</t></is></c>`).join('')}</row>`).join('');
+  const cols='<cols>'+data[0].map((h,i)=>`<col min="${i+1}" max="${i+1}" width="${h==='Address'?38:18}" customWidth="1"/>`).join('')+'</cols>';
+  downloadBlob(file,makeZip([
    ['[Content_Types].xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>'],
    ['_rels/.rels','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
    ['xl/workbook.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Orders" sheetId="1" r:id="rId1"/></sheets></workbook>'],
@@ -497,9 +497,84 @@ async function readImport(){
   });
 }
 
+
+/* ---------- Bulk import: customers, products, purchases ---------- */
+const IMPORTS={
+ customers:{title:'customers',file:'customers',check:'customers/check',save:'customers/bulk',
+  cols:[['Customer Name','required','Full name'],['Mobile','required','10-digit mobile; existing mobiles are skipped, not duplicated'],['Alternate Mobile','optional',''],['Address','optional','House, street, area'],['City','optional',''],['Pincode','optional','6 digits'],['State','optional','']],
+  alias:{name:'name',customername:'name',customer:'name',mobile:'mobile',mobilenumber:'mobile',phone:'mobile',alternatemobile:'alt_mobile',altmobile:'alt_mobile',address:'address',city:'city',district:'city',pincode:'pincode',pin:'pincode',state:'state'},
+  sample:()=>[['Customer Name','Mobile','Alternate Mobile','Address','City','Pincode','State'],['Anil Kumar','9876543210','','Sree Nivas, Temple Road','Perinthalmanna','679322','Kerala'],['Fathima Rasheed','8606123456','9447001122','Kunnath House, Edappal','Edappal','679576','Kerala']],
+  review:[{h:'Name',f:r=>esc(r.name)},{h:'Mobile',f:r=>esc(r.mobile)},{h:'Address',f:r=>esc([r.address,r.city,r.pincode].filter(Boolean).join(', '))}],
+  done:r=>`${r.created} customers added, ${r.skipped} skipped (already exist)`},
+ products:{title:'products',file:'products',check:'products/check',save:'products/bulk',
+  cols:[['Product Name','required','Existing names are updated (prices), new names are created'],['Cost','optional','Standard cost per unit'],['Selling Price','optional',''],['MRP','optional',''],['Opening Qty','optional','Only for new products'],['Low Stock Limit','optional','Default 10']],
+  alias:{productname:'name',name:'name',product:'name',cost:'standard_cost',standardcost:'standard_cost',costprice:'standard_cost',sellingprice:'selling_price',price:'selling_price',mrp:'mrp',openingqty:'opening_qty',openingstock:'opening_qty',stock:'opening_qty',lowstocklimit:'low_stock_limit',lowstock:'low_stock_limit'},
+  sample:()=>[['Product Name','Cost','Selling Price','MRP','Opening Qty','Low Stock Limit'],['Steel Bottle 750ml','180','399','599','50','10'],['Lunch Box Set','210','449','699','30','10']],
+  review:[{h:'Product',f:r=>esc(r.name)},{h:'Cost',n:1,f:r=>r.standard_cost==null?'':inr(r.standard_cost)},{h:'Selling',n:1,f:r=>r.selling_price==null?'':inr(r.selling_price)},{h:'MRP',n:1,f:r=>r.mrp==null?'':inr(r.mrp)},{h:'Opening',n:1,f:r=>r.action==='create'?(r.opening_qty??0):''}],
+  done:r=>`${r.created} products created, ${r.updated} updated`},
+ purchases:{title:'purchases',file:'purchases',check:'purchases/check',save:'purchases/bulk',
+  cols:[['Date','required','YYYY-MM-DD or DD/MM/YYYY'],['Vendor','optional','New vendors are created'],['Product','required','Exact product name or code'],['Qty','required','Whole number'],['Unit Cost','required','Or give Total Paid and it is calculated'],['Total Paid','optional','Actual amount paid; empty = qty × unit cost'],['Batch Note','optional','Rows with the same date, vendor and note become one purchase']],
+  alias:{date:'date',purchasedate:'date',vendor:'vendor',vender:'vendor',supplier:'vendor',product:'product',item:'product',productname:'product',qty:'qty',quantity:'qty',unitcost:'unit_cost',cost:'unit_cost',rate:'unit_cost',totalpaid:'total',total:'total',totalcost:'total',paid:'total',batchnote:'batch',batch:'batch',remark:'batch',note:'batch'},
+  sample:()=>{const p=PRODUCTS.filter(x=>x.is_active),n=i=>(p[i%p.length]||{name:'Product'}).name;return [['Date','Vendor','Product','Qty','Unit Cost','Total Paid','Batch Note'],['2026-12-20','Owlstone',n(0),'16','921','14736','11th batch'],['2026-12-20','Owlstone',n(1),'50','110','','11th batch'],['2026-12-22','Fareware',n(2),'40','60','2400','1st batch']]},
+  review:[{h:'Date',f:r=>esc(r.date)},{h:'Vendor',f:r=>esc(r.vendor)},{h:'Product',f:r=>esc(r.product)},{h:'Qty',n:1,f:r=>r.qty??''},{h:'Unit cost',n:1,f:r=>r.unit_cost==null?'':inr(r.unit_cost)},{h:'Paid',n:1,f:r=>r.total==null?'':inr(r.total)},{h:'Note',f:r=>esc(r.batch)}],
+  done:r=>`${r.rows} lines saved as ${r.created.length} purchase(s), payments added to Finance`}
+};
+let IMPK=null,IMPROWS=[];
+async function importKind(kind){
+  await loadRef();IMPK=kind;const c=IMPORTS[kind];
+  modal(`<h2>Import ${c.title} from CSV / Excel</h2>
+  <p class="mut">Upload a spreadsheet with one row per line. You will see a review table before anything is saved.</p>
+  <div class="bar"><button class="b o s" onclick="downloadSampleCSV(IMPORTS.${kind}.sample(),'buytopia_${c.file}_sample.csv')">⬇ Sample CSV</button><button class="b o s" onclick="downloadSampleXLSX(IMPORTS.${kind}.sample(),'buytopia_${c.file}_sample.xlsx')">⬇ Sample Excel (.xlsx)</button></div>
+  <details style="margin:8px 0" open><summary class="mut" style="cursor:pointer">Column guide</summary>
+   ${table([{h:'Column',f:r=>'<b>'+r[0]+'</b>'},{h:'',f:r=>r[1]==='required'?'<span class="neg">required</span>':'<span class="mut">optional</span>'},{h:'Notes',f:r=>esc(r[2])}],c.cols)}
+   <p class="mut">Header names are matched loosely. Keep the header in the first row. Only .csv and .xlsx are supported; for .xls, use Save As → CSV.</p></details>
+  <div class="row"><div><label>File (.csv or .xlsx) *</label><input id="imp_f" type="file" accept=".csv,.xlsx,.txt"></div></div>
+  <div class="bar"><button class="b g" onclick="readKind()">Read file</button><button class="b o" onclick="closeModal()">Cancel</button></div><div id="pres"></div>`);
+  document.querySelector('.modal>div').style.maxWidth='1000px';
+}
+async function readKind(){
+  await act(async()=>{
+    const c=IMPORTS[IMPK],f=document.getElementById('imp_f').files[0];if(!f)throw new Error('Choose a file first');
+    let grid;
+    if(/\.xlsx$/i.test(f.name))grid=await readXLSX(await f.arrayBuffer());
+    else if(/\.xls$/i.test(f.name))throw new Error('Old .xls files are not supported. Save the sheet as .xlsx or CSV and upload that.');
+    else grid=parseCSV(await f.text());
+    grid=grid.filter(r=>r.some(x=>String(x).trim()!==''));
+    if(grid.length<2)throw new Error('The file has no data rows');
+    const keys=grid[0].map(h=>c.alias[String(h).toLowerCase().replace(/[^a-z]/g,'')]||null);
+    const reqd=c.cols.filter(x=>x[1]==='required').map(x=>x[0]);
+    const have=new Set(keys),needKeys=Object.entries(c.alias).filter(([a,k])=>false);
+    const first=c.cols.filter(x=>x[1]==='required').map(x=>c.alias[x[0].toLowerCase().replace(/[^a-z]/g,'')]);
+    const missing=c.cols.filter((x,i)=>x[1]==='required'&&!have.has(c.alias[x[0].toLowerCase().replace(/[^a-z]/g,'')]));
+    if(missing.length)throw new Error('Header row must include: '+missing.map(x=>x[0]).join(', ')+'. Download the sample to see the layout.');
+    const rows=grid.slice(1).map(r=>{const o={};keys.forEach((k,i)=>{if(k)o[k]=String(r[i]??'').trim()});return o});
+    $('#pres').innerHTML='<p class="mut">Checking '+rows.length+' rows…</p>';
+    IMPROWS=(await api(c.check,'POST',{rows})).rows.map(x=>({...x,use:!x.errors.length&&x.action!=='skip'}));
+    renderKind();
+  });
+}
+function renderKind(){
+  const c=IMPORTS[IMPK],bad=IMPROWS.filter(r=>r.errors.length).length,skip=IMPROWS.filter(r=>r.action==='skip').length;
+  $('#pres').innerHTML=`<h2 style="margin-top:16px">${IMPROWS.length} rows read <span class="mut">— ${bad} with errors${skip?`, ${skip} will be skipped`:''}</span></h2>
+  <div class="tw"><table><thead><tr><th></th>${c.review.map(x=>`<th class="${x.n?'n':''}">${x.h}</th>`).join('')}<th>Check</th></tr></thead><tbody>${IMPROWS.map((r,i)=>`<tr style="${r.errors.length?'background:#fdecea':r.notes.length?'background:#fff7e6':''}">
+   <td><input type="checkbox" ${r.use?'checked':''} ${r.errors.length?'disabled':''} onchange="IMPROWS[${i}].use=this.checked" style="width:auto"></td>
+   ${c.review.map(x=>`<td class="${x.n?'n':''}">${x.f(r)}</td>`).join('')}
+   <td class="${r.errors.length?'neg':r.notes.length?'':'pos'}">${r.errors.length?esc(r.errors.join(', ')):r.notes.length?esc(r.notes.join('; ')):'OK'}</td></tr>`).join('')}</tbody></table></div>
+  <p class="mut">Rows with errors cannot be saved: fix them in your file and upload again. Untick rows you do not want.</p>
+  <div class="bar"><button class="b g" onclick="saveKind()">Save ${IMPROWS.filter(r=>r.use).length} rows</button></div>`;
+}
+async function saveKind(){
+  await act(async()=>{
+    const c=IMPORTS[IMPK],rows=IMPROWS.filter(r=>r.use&&!r.errors.length);
+    if(!rows.length)throw new Error('No rows selected');
+    const r=await api(c.save,'POST',{rows});
+    closeModal();toast(c.done(r));route();
+  });
+}
+
 /* ---------- Customers ---------- */
 VIEWS.customers=async v=>{
-  v.innerHTML=head('Customers','<button class="b g" onclick="customerForm()">+ New customer</button>')+`<div class="card">${fbar('cu',[
+  v.innerHTML=head('Customers','<button class="b o" onclick="importKind(\'customers\')">Import CSV / Excel</button><button class="b g" onclick="customerForm()">+ New customer</button>')+`<div class="card">${fbar('cu',[
    {k:'q',label:'Search',ph:'name, mobile, code',w:'220px'},{k:'city',label:'City contains'},{k:'pincode',label:'Pincode starts'},
    {k:'min_orders',label:'Min orders',type:'number'},{k:'max_orders',label:'Max orders',type:'number'},{k:'min_spent',label:'Min spent ₹',type:'number'}],loadCustomers)}<div id="cu"></div></div>`;
   loadCustomers();
@@ -528,7 +603,7 @@ async function customerDetail(id){
 /* ---------- Products ---------- */
 VIEWS.products=async v=>{
   const d=await api('products');window._prods=d;
-  v.innerHTML=head('Products & stock','<button class="b g" onclick="productForm()">+ New product</button>')+`<div class="card">${fbar('pr',[
+  v.innerHTML=head('Products & stock','<button class="b o" onclick="importKind(\'products\')">Import CSV / Excel</button><button class="b g" onclick="productForm()">+ New product</button>')+`<div class="card">${fbar('pr',[
    {k:'q',label:'Search',ph:'name or code',w:'220px'},{k:'stock',label:'Stock',type:'select',opts:[['','All'],['low','Low (at or below limit)'],['neg','Zero or negative'],['ok','Healthy']]},
    {k:'active',label:'Active',type:'select',opts:[['1','Active only'],['','All'],['0','Inactive only']],def:'1'}],filterProducts)}<div id="pr"></div></div>`;
   document.getElementById('pr_active').value='1';filterProducts();
@@ -562,7 +637,7 @@ async function saveAdjust(id){await act(async()=>{await api('stock/adjust','POST
 /* ---------- Purchase ---------- */
 VIEWS.purchase=async v=>{
   await loadRef();const vs=await api('vendors');
-  v.innerHTML=head('Purchase','<button class="b g" onclick="purchaseForm()">+ New purchase</button>')+`<div class="card">${fbar('pu',[
+  v.innerHTML=head('Purchase','<button class="b o" onclick="importKind(\'purchases\')">Import CSV / Excel</button><button class="b g" onclick="purchaseForm()">+ New purchase</button>')+`<div class="card">${fbar('pu',[
    {k:'q',label:'Search',ph:'code or batch note',w:'200px'},{k:'from',label:'From',type:'date'},{k:'to',label:'To',type:'date'},
    {k:'vendor_id',label:'Vendor',type:'select',opts:optsFrom(vs,'vendor_id','name','All vendors')},
    {k:'product_id',label:'Product',type:'select',opts:optsFrom(PRODUCTS,'product_id','name','All products')}],loadPurchases,true)}<div id="pu"></div></div>`;

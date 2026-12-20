@@ -1039,6 +1039,202 @@ def orders_bulk(db, params, q, body):
     return {"created": created}
 
 
+# ====================== Bulk import: customers, products, purchases ======================
+def _valid_mobile(m):
+    return bool(re.fullmatch(r"[6-9]\d{9}", m))
+
+
+def _num_or_none(v):
+    if v in (None, ""):
+        return None
+    try:
+        return float(str(v).replace(",", "").replace("₹", "").strip())
+    except ValueError:
+        return float("nan")
+
+
+def _bad(x):
+    return x is not None and (x != x or x < 0)
+
+
+def norm_customers(db, rows_in):
+    out, seen = [], set()
+    for r in rows_in:
+        name = str(r.get("name") or "").strip()
+        mobile = re.sub(r"\D", "", str(r.get("mobile") or ""))[-10:]
+        alt = re.sub(r"\D", "", str(r.get("alt_mobile") or ""))[-10:]
+        pin = re.sub(r"\D", "", str(r.get("pincode") or ""))[:6]
+        errors, notes = [], []
+        if not name:
+            errors.append("name missing")
+        if not _valid_mobile(mobile):
+            errors.append("mobile invalid")
+        elif mobile in seen:
+            errors.append("duplicate mobile in file")
+        seen.add(mobile)
+        if pin and len(pin) != 6:
+            errors.append("PIN must be 6 digits")
+        existing = one(db, "SELECT customer_code FROM customer WHERE mobile=?", (mobile,)) if mobile else None
+        if existing:
+            notes.append("already exists (" + existing["customer_code"] + ") - will be skipped")
+        out.append({"name": name, "mobile": mobile, "alt_mobile": alt, "address": str(r.get("address") or "").strip(),
+                    "city": str(r.get("city") or "").strip(), "state": str(r.get("state") or "").strip(), "pincode": pin,
+                    "errors": errors, "notes": notes, "action": "skip" if existing else "create"})
+    return out
+
+
+@route("POST", "/api/customers/check")
+def customers_check(db, params, q, body):
+    need(body, "rows")
+    return {"rows": norm_customers(db, body["rows"][:2000])}
+
+
+@route("POST", "/api/customers/bulk")
+def customers_bulk(db, params, q, body):
+    items = norm_customers(db, body.get("rows") or [])
+    created = skipped = 0
+    for i, r in enumerate(items, start=1):
+        if r["errors"]:
+            raise ApiError(f"row {i}: " + ", ".join(r["errors"]))
+        if r["action"] == "skip":
+            skipped += 1
+            continue
+        make_customer(db, r["name"], r["mobile"], r["alt_mobile"],
+                      {"line1": r["address"], "city": r["city"], "state": r["state"], "pincode": r["pincode"]})
+        created += 1
+    return {"created": created, "skipped": skipped}
+
+
+def norm_products(db, rows_in):
+    existing = {re.sub(r"\s+", " ", r["name"]).strip().lower(): r for r in rows(db, "SELECT product_id, product_code, name FROM product")}
+    out, seen = [], set()
+    for r in rows_in:
+        name = re.sub(r"\s+", " ", str(r.get("name") or "")).strip()
+        errors, notes = [], []
+        nums = {k: _num_or_none(r.get(k)) for k in ("standard_cost", "selling_price", "mrp", "opening_qty", "low_stock_limit")}
+        if not name:
+            errors.append("name missing")
+        elif name.lower() in seen:
+            errors.append("duplicate product name in file")
+        seen.add(name.lower())
+        for k, v in nums.items():
+            if _bad(v):
+                errors.append(k.replace("_", " ") + " invalid")
+        ex = existing.get(name.lower())
+        if ex:
+            notes.append("exists (" + ex["product_code"] + ") - prices will be updated")
+        elif nums["selling_price"] is None:
+            notes.append("selling price empty - will be 0")
+        out.append({"name": name, **nums, "errors": errors, "notes": notes, "action": "update" if ex else "create",
+                    "product_id": ex["product_id"] if ex else None})
+    return out
+
+
+@route("POST", "/api/products/check")
+def products_check(db, params, q, body):
+    need(body, "rows")
+    return {"rows": norm_products(db, body["rows"][:500])}
+
+
+@route("POST", "/api/products/bulk")
+def products_bulk(db, params, q, body):
+    items = norm_products(db, body.get("rows") or [])
+    created = updated = 0
+    for i, r in enumerate(items, start=1):
+        if r["errors"]:
+            raise ApiError(f"row {i}: " + ", ".join(r["errors"]))
+        if r["action"] == "update":
+            sets = {k: r[k] for k in ("standard_cost", "selling_price", "mrp", "low_stock_limit") if r[k] is not None}
+            if sets:
+                db.execute(f"UPDATE product SET {', '.join(k + '=?' for k in sets)} WHERE product_id=?", (*sets.values(), r["product_id"]))
+            updated += 1
+        else:
+            product_create(db, {}, {}, {"name": r["name"], "standard_cost": r["standard_cost"] or 0, "selling_price": r["selling_price"] or 0,
+                                       "mrp": r["mrp"] or 0, "low_stock_limit": int(r["low_stock_limit"] or 10), "opening_qty": r["opening_qty"] or 0})
+            created += 1
+    return {"created": created, "updated": updated}
+
+
+def parse_date_any(v):
+    v = str(v or "").strip()
+    if not v:
+        return None
+    if re.fullmatch(r"\d{5}(\.\d+)?", v) and 30000 < float(v) < 80000:  # Excel serial date
+        from datetime import timedelta
+        return (datetime(1899, 12, 30) + timedelta(days=int(float(v)))).strftime("%Y-%m-%d")
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%d-%b-%Y", "%d %b %Y", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(v, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    return None
+
+
+def norm_purchases(db, rows_in):
+    plist = rows(db, "SELECT product_id, product_code, name FROM product")
+    by_name = {re.sub(r"\s+", " ", p["name"]).strip().lower(): p["product_id"] for p in plist}
+    by_code = {str(p["product_code"]).lower(): p["product_id"] for p in plist}
+    vendors = {v["name"].lower() for v in rows(db, "SELECT name FROM vendor")}
+    out = []
+    for r in rows_in:
+        errors, notes = [], []
+        day = parse_date_any(r.get("date"))
+        if not day:
+            errors.append("date invalid (use YYYY-MM-DD or DD/MM/YYYY)")
+        text = re.sub(r"\s+", " ", str(r.get("product") or "")).strip()
+        pid = by_name.get(text.lower()) or by_code.get(text.lower())
+        if not text:
+            errors.append("product missing")
+        elif pid is None:
+            errors.append("unknown product '" + text[:30] + "'")
+        qty = _num_or_none(r.get("qty"))
+        unit = _num_or_none(r.get("unit_cost"))
+        total = _num_or_none(r.get("total"))
+        if qty is None or qty != qty or qty <= 0 or qty != int(qty):
+            errors.append("qty must be a whole number above 0")
+        if unit is None or _bad(unit):
+            if total is not None and not _bad(total) and qty and qty == qty and qty > 0:
+                unit = round(total / qty, 4)
+            else:
+                errors.append("unit cost missing")
+        if _bad(total):
+            errors.append("total invalid")
+        vendor = re.sub(r"\s+", " ", str(r.get("vendor") or "")).strip()
+        if vendor and vendor.lower() not in vendors:
+            notes.append("new vendor '" + vendor + "' will be created")
+        calc = (qty or 0) * (unit or 0)
+        if total is None and not errors:
+            total = calc
+        elif total is not None and not errors and abs(total - calc) > 1:
+            notes.append(f"paid {total:g} differs from qty x unit cost {calc:g} (kept as paid)")
+        out.append({"date": day or str(r.get("date") or ""), "vendor": vendor, "product": text, "product_id": pid,
+                    "qty": int(qty) if qty and qty == qty else None, "unit_cost": unit, "total": total,
+                    "batch": str(r.get("batch") or "").strip(), "errors": errors, "notes": notes})
+    return out
+
+
+@route("POST", "/api/purchases/check")
+def purchases_check(db, params, q, body):
+    need(body, "rows")
+    return {"rows": norm_purchases(db, body["rows"][:1000])}
+
+
+@route("POST", "/api/purchases/bulk")
+def purchases_bulk(db, params, q, body):
+    items = norm_purchases(db, body.get("rows") or [])
+    groups = {}
+    for i, r in enumerate(items, start=1):
+        if r["errors"]:
+            raise ApiError(f"row {i}: " + ", ".join(r["errors"]))
+        groups.setdefault((r["date"], r["vendor"].lower(), r["batch"]), []).append(r)
+    made = []
+    for (day, _v, batch), lines in groups.items():
+        made.append(purchase_create(db, {}, {}, {
+            "vendor_name": lines[0]["vendor"], "purchased_on": day, "vendor_batch_label": batch,
+            "items": [{"product_id": l["product_id"], "qty": l["qty"], "unit_cost": l["unit_cost"], "line_total": l["total"]} for l in lines]}))
+    return {"created": made, "rows": len(items)}
+
+
 # ====================== Settings ======================
 @route("GET", "/api/company")
 def company_get(db, params, q, body):
