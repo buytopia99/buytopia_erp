@@ -948,6 +948,59 @@ def parse_locally(text):
     return res
 
 
+def normalize_rows(db, parsed, products):
+    """Clean parsed/imported order rows and add warning flags. Used by Paste orders and CSV/Excel import."""
+    by_name = {re.sub(r"\s+", " ", p["name"]).strip().lower(): p["product_id"] for p in products}
+    by_code = {str(r["product_code"]).lower(): r["product_id"] for r in rows(db, "SELECT product_id, product_code FROM product")}
+    services = {re.sub(r"[^a-z]", "", r["name"].lower()): r["service_id"] for r in rows(db, "SELECT service_id, name FROM carrier_service")}
+    services.update({"bp": 1, "businessparcel": 1, "sp": 2, "speedpost": 2, "speedparcel": 2})
+    out = []
+    valid_products = {p["product_id"] for p in products}
+    for r in parsed:
+        mobile = re.sub(r"\D", "", str(r.get("mobile") or ""))[-10:]
+        alt = re.sub(r"\D", "", str(r.get("alt_mobile") or ""))[-10:]
+        pin = re.sub(r"\D", "", str(r.get("pincode") or ""))[:6]
+        pay = "PREPAID" if str(r.get("payment_method", "")).upper().replace(" ", "").startswith("PRE") else "COD"
+        amt = r.get("amount")
+        amt = to_num(amt, None) if amt not in (None, "") else None
+        pid = r.get("product_id") if r.get("product_id") in valid_products else None
+        flags = []
+        text = str(r.get("product") or "").strip()
+        if text and pid is None:
+            key = re.sub(r"\s+", " ", text).lower()
+            pid = by_name.get(key) or by_code.get(key)
+            if pid is None:
+                flags.append("unknown product '" + text[:30] + "'")
+        svc_text = re.sub(r"[^a-z]", "", str(r.get("service") or "").lower())
+        service_id = services.get(svc_text) if svc_text else None
+        if not str(r.get("name") or "").strip():
+            flags.append("name missing")
+        if not re.fullmatch(r"[6-9]\d{9}", mobile):
+            flags.append("mobile invalid")
+        if len(pin) != 6:
+            flags.append("PIN missing")
+        existing = one(db, "SELECT customer_id, name FROM customer WHERE mobile=?", (mobile,)) if mobile else None
+        recent = one(db, """SELECT o.order_code FROM sales_order o JOIN customer c ON c.customer_id=o.customer_id
+                            WHERE c.mobile=? AND o.status IN ('new','packed','dispatched') ORDER BY o.ordered_at DESC LIMIT 1""", (mobile,)) if mobile else None
+        if recent:
+            flags.append("open order " + recent["order_code"])
+        out.append({"name": str(r.get("name") or "").strip(), "address": str(r.get("address") or "").strip(), "pincode": pin, "mobile": mobile,
+                    "alt_mobile": alt, "city": str(r.get("city") or "").strip(), "state": str(r.get("state") or "").strip(),
+                    "notes": str(r.get("notes") or "").strip(), "service_id": service_id,
+                    "payment_method": pay, "amount": amt, "product_id": pid, "qty": int(to_num(r.get("qty"), 0)) or None,
+                    "flags": flags, "existing_customer": bool(existing)})
+    return out
+
+
+@route("POST", "/api/orders/check")
+def orders_check(db, params, q, body):
+    need(body, "rows")
+    if len(body["rows"]) > 1000:
+        raise ApiError("import at most 1000 rows at a time")
+    products = rows(db, "SELECT product_id, name FROM product WHERE is_active=1")
+    return {"rows": normalize_rows(db, body["rows"], products)}
+
+
 @route("POST", "/api/parse-orders")
 def parse_orders(db, params, q, body):
     need(body, "text")
@@ -966,30 +1019,7 @@ def parse_orders(db, params, q, body):
         note = "No Gemini key set; used the basic parser. Add gemini_api_key to data/config.json for smarter parsing."
     if parsed is None:
         parsed = parse_locally(text)
-    out = []
-    valid_products = {p["product_id"] for p in products}
-    for r in parsed:
-        mobile = re.sub(r"\D", "", str(r.get("mobile") or ""))[-10:]
-        pin = re.sub(r"\D", "", str(r.get("pincode") or ""))[:6]
-        pay = "PREPAID" if str(r.get("payment_method", "")).upper().startswith("PRE") else "COD"
-        amt = r.get("amount")
-        amt = to_num(amt, None) if amt not in (None, "") else None
-        pid = r.get("product_id") if r.get("product_id") in valid_products else None
-        flags = []
-        if not str(r.get("name") or "").strip():
-            flags.append("name missing")
-        if not re.fullmatch(r"[6-9]\d{9}", mobile):
-            flags.append("mobile invalid")
-        if len(pin) != 6:
-            flags.append("PIN missing")
-        existing = one(db, "SELECT customer_id, name FROM customer WHERE mobile=?", (mobile,)) if mobile else None
-        recent = one(db, """SELECT o.order_code FROM sales_order o JOIN customer c ON c.customer_id=o.customer_id
-                            WHERE c.mobile=? AND o.status IN ('new','packed','dispatched') ORDER BY o.ordered_at DESC LIMIT 1""", (mobile,)) if mobile else None
-        if recent:
-            flags.append("open order " + recent["order_code"])
-        out.append({"name": str(r.get("name") or "").strip(), "address": str(r.get("address") or "").strip(), "pincode": pin, "mobile": mobile,
-                    "payment_method": pay, "amount": amt, "product_id": pid, "qty": int(to_num(r.get("qty"), 0)) or None,
-                    "flags": flags, "existing_customer": bool(existing)})
+    out = normalize_rows(db, parsed, products)
     return {"engine": engine, "note": note, "rows": out}
 
 

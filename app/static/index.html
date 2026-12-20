@@ -199,7 +199,7 @@ async function loadRef(){[PRODUCTS,SERVICES]=await Promise.all([api('products'),
 VIEWS.sales=async v=>{
   await loadRef();
   const [batches]=await Promise.all([api('batches')]);
-  v.innerHTML=head('Sales','<button class="b o" onclick="pasteOrders()">Paste orders</button><button class="b g" onclick="orderForm()">+ New order</button>')+`
+  v.innerHTML=head('Sales','<button class="b o" onclick="importOrders()">Import CSV / Excel</button><button class="b o" onclick="pasteOrders()">Paste orders</button><button class="b g" onclick="orderForm()">+ New order</button>')+`
   <div class="card"><div class="bar"><button class="b s" id="tab_o" onclick="salesTab('o')">Orders</button><button class="b o s" id="tab_r" onclick="salesTab('r')">Returns</button></div>
   <div id="stab"></div></div>`;
   window._batches=batches;salesTab('o');
@@ -337,7 +337,7 @@ async function extractPaste(){
 function renderPaste(engine,note){
   const pr=PRODUCTS.filter(p=>p.is_active);
   const price=r=>{const p=PRODUCTS.find(x=>x.product_id===r.product_id);return p?p.selling_price*r.qty:0};
-  $('#pres').innerHTML=`<h2 style="margin-top:16px">${PASTE.length} customers found <span class="mut">(read by ${engine==='gemini'?'Gemini':'basic parser'})</span></h2>
+  $('#pres').innerHTML=`<h2 style="margin-top:16px">${PASTE.length} customers found <span class="mut">(${engine==='gemini'?'read by Gemini':engine==='file'?'from your file':'read by basic parser'})</span></h2>
   ${note?`<p class="neg">${esc(note)}</p>`:''}
   <div class="tw"><table><thead><tr><th></th><th>Name</th><th>Mobile</th><th>Address</th><th>PIN</th><th>Pay</th><th>Product</th><th>Qty</th><th>Amount ₹</th><th>Check</th></tr></thead><tbody>${PASTE.map((r,i)=>`<tr style="${r.flags.length?'background:#fff7e6':''}">
    <td><input type="checkbox" ${r.use?'checked':''} onchange="PASTE[${i}].use=this.checked" style="width:auto"></td>
@@ -359,11 +359,141 @@ async function savePaste(){
     if(!rows.length)throw new Error('No rows selected');
     const bad=rows.filter(r=>!r.name.trim()||!/^[6-9]\d{9}$/.test(String(r.mobile).replace(/\D/g,'').slice(-10)));
     if(bad.length)throw new Error(bad.length+' selected row(s) have a missing name or an invalid mobile — fix or untick them');
-    const orders=rows.map(r=>({customer_name:r.name,mobile:r.mobile,payment_method:r.payment_method,service_id:window._pservice,
-      address:{line1:r.address,pincode:r.pincode,state:'KERALA'},
+    const orders=rows.map(r=>({customer_name:r.name,mobile:r.mobile,alt_mobile:r.alt_mobile||'',notes:r.notes||'',payment_method:r.payment_method,service_id:r.service_id||window._pservice,
+      address:{line1:r.address,city:r.city||'',pincode:r.pincode,state:r.state||'KERALA'},
       items:[{product_id:r.product_id,qty:r.qty,amount:r.amount==null?'':r.amount}]}));
     const r=await api('orders/bulk','POST',{orders});
     localStorage.removeItem('paste_draft');closeModal();toast(r.created.length+' orders saved ('+r.created[0].order_code+' …)');route();
+  });
+}
+
+
+/* ---------- Bulk import: CSV / Excel ---------- */
+const IMPORT_COLS=[
+ ['Customer Name','required','Full name'],['Mobile','required','10-digit mobile (+91 or 0 is removed)'],['Alternate Mobile','optional',''],
+ ['Address','required','House, street, area, post office'],['City','optional','City / district'],['Pincode','required','6 digits'],['State','optional','Default KERALA'],
+ ['Product','required','Exact product name or product code'],['Qty','optional','Default 1'],['Payment','optional','COD or PREPAID (default COD)'],
+ ['Amount','optional','Total for the line; empty = selling price × qty'],['Parcel Type','optional','Business Parcel or Speed Post'],['Notes','optional','']];
+const HEADER_ALIAS={name:'name',customername:'name',customer:'name',mobile:'mobile',mobilenumber:'mobile',phone:'mobile',alternatemobile:'alt_mobile',altmobile:'alt_mobile',alternatephone:'alt_mobile',
+ address:'address',addressline1:'address',city:'city',district:'city',pincode:'pincode',pin:'pincode',zip:'pincode',state:'state',product:'product',productname:'product',item:'product',
+ qty:'qty',quantity:'qty',payment:'payment_method',paymentmethod:'payment_method',paymenttype:'payment_method',amount:'amount',total:'amount',price:'amount',
+ parceltype:'service',service:'service',courier:'service',notes:'notes',note:'notes',remark:'notes'};
+function sampleRows(){
+  const p=PRODUCTS.filter(x=>x.is_active),n=i=>(p[i%p.length]||{name:'Product name'}).name;
+  return [IMPORT_COLS.map(c=>c[0]),
+   ['Anil Kumar','9876543210','','Sree Nivas, Temple Road, Perinthalmanna PO','Malappuram','679322','Kerala',n(0),'1','COD','','Speed Post',''],
+   ['Fathima Rasheed','8606123456','9447001122','Kunnath House, Edappal','Malappuram','679576','Kerala',n(1),'2','PREPAID','','Business Parcel','Paid by GPay'],
+   ['Joseph Mathew','9995001234','','Puthenpurayil, Kottayam PO','Kottayam','686001','Kerala',n(2),'1','COD','449','Speed Post','']];
+}
+function downloadBlob(name,blob){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click()}
+function downloadSampleCSV(){
+  const q=v=>'"'+String(v).replace(/"/g,'""')+'"';
+  downloadBlob('buytopia_orders_sample.csv',new Blob(['\ufeff'+sampleRows().map(r=>r.map(q).join(',')).join('\r\n')],{type:'text/csv'}));
+}
+/* minimal zip + xlsx writer/reader (no libraries) */
+const CRC=(()=>{const t=[];for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
+function crc32(b){let c=0xFFFFFFFF;for(let i=0;i<b.length;i++)c=CRC[(c^b[i])&255]^(c>>>8);return(c^0xFFFFFFFF)>>>0}
+function makeZip(files){
+  const enc=new TextEncoder(),parts=[],cd=[];let off=0;
+  const u16=n=>[n&255,(n>>8)&255],u32=n=>[n&255,(n>>8)&255,(n>>16)&255,(n>>24)&255];
+  for(const [name,text] of files){
+    const nb=enc.encode(name),db=enc.encode(text),crc=crc32(db);
+    const lh=new Uint8Array([0x50,0x4b,3,4,...u16(20),...u16(0),...u16(0),...u16(0),...u16(0x21),...u32(crc),...u32(db.length),...u32(db.length),...u16(nb.length),...u16(0)]);
+    parts.push(lh,nb,db);
+    cd.push(new Uint8Array([0x50,0x4b,1,2,...u16(20),...u16(20),...u16(0),...u16(0),...u16(0),...u16(0x21),...u32(crc),...u32(db.length),...u32(db.length),...u16(nb.length),...u16(0),...u16(0),...u16(0),...u16(0),...u32(0),...u32(off)]),nb);
+    off+=lh.length+nb.length+db.length;
+  }
+  const cdLen=cd.reduce((a,b)=>a+b.length,0);
+  const end=new Uint8Array([0x50,0x4b,5,6,...u16(0),...u16(0),...u16(files.length),...u16(files.length),...u32(cdLen),...u32(off),...u16(0)]);
+  return new Blob([...parts,...cd,end],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+}
+function colName(i){let s='';i++;while(i>0){const m=(i-1)%26;s=String.fromCharCode(65+m)+s;i=Math.floor((i-1)/26)}return s}
+function downloadSampleXLSX(){
+  const x=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const rows=sampleRows().map((r,ri)=>`<row r="${ri+1}">${r.map((v,ci)=>`<c r="${colName(ci)}${ri+1}" t="inlineStr"${ri===0?' s="1"':''}><is><t>${x(v)}</t></is></c>`).join('')}</row>`).join('');
+  const cols='<cols>'+IMPORT_COLS.map((_,i)=>`<col min="${i+1}" max="${i+1}" width="${i===3?38:18}" customWidth="1"/>`).join('')+'</cols>';
+  downloadBlob('buytopia_orders_sample.xlsx',makeZip([
+   ['[Content_Types].xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>'],
+   ['_rels/.rels','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
+   ['xl/workbook.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Orders" sheetId="1" r:id="rId1"/></sheets></workbook>'],
+   ['xl/_rels/workbook.xml.rels','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'],
+   ['xl/styles.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1E3A6E"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf/><xf fontId="1" fillId="2" applyFont="1" applyFill="1"/></cellXfs></styleSheet>'],
+   ['xl/worksheets/sheet1.xml',`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${cols}<sheetData>${rows}</sheetData></worksheet>`]]));
+}
+function parseCSV(text){
+  text=text.replace(/^\ufeff/,'');
+  const first=text.split(/\r?\n/)[0]||'';const delim=[',',';','\t'].map(d=>[d,first.split(d).length]).sort((a,b)=>b[1]-a[1])[0][0];
+  const out=[];let row=[],cur='',q=false;
+  for(let i=0;i<text.length;i++){const c=text[i];
+    if(q){if(c==='"'){if(text[i+1]==='"'){cur+='"';i++}else q=false}else cur+=c}
+    else if(c==='"')q=true;else if(c===delim){row.push(cur);cur=''}
+    else if(c==='\n'||c==='\r'){if(c==='\r'&&text[i+1]==='\n')i++;row.push(cur);cur='';out.push(row);row=[]}
+    else cur+=c}
+  if(cur!==''||row.length){row.push(cur);out.push(row)}
+  return out;
+}
+async function inflateRaw(bytes){const ds=new DecompressionStream('deflate-raw');const w=ds.writable.getWriter();w.write(bytes);w.close();return new Uint8Array(await new Response(ds.readable).arrayBuffer())}
+async function readXLSX(buf){
+  const b=new Uint8Array(buf),dv=new DataView(buf),dec=new TextDecoder();
+  let e=b.length-22;while(e>=0&&dv.getUint32(e,true)!==0x06054b50)e--;
+  if(e<0)throw new Error('This is not a valid .xlsx file');
+  const n=dv.getUint16(e+10,true);let p=dv.getUint32(e+16,true);const files={};
+  for(let i=0;i<n;i++){
+    const method=dv.getUint16(p+10,true),csize=dv.getUint32(p+20,true),nl=dv.getUint16(p+28,true),el=dv.getUint16(p+30,true),cl=dv.getUint16(p+32,true),lo=dv.getUint32(p+42,true);
+    const name=dec.decode(b.slice(p+46,p+46+nl));p+=46+nl+el+cl;
+    if(!/^xl\/(worksheets\/sheet\d+|sharedStrings)\.xml$/.test(name)&&name!=='xl/workbook.xml')continue;
+    const ln=dv.getUint16(lo+26,true),le=dv.getUint16(lo+28,true),start=lo+30+ln+le,raw=b.slice(start,start+csize);
+    files[name]=dec.decode(method===0?raw:await inflateRaw(raw));
+  }
+  const parse=t=>new DOMParser().parseFromString(t,'application/xml');
+  const shared=[];if(files['xl/sharedStrings.xml'])parse(files['xl/sharedStrings.xml']).querySelectorAll('si').forEach(si=>shared.push([...si.querySelectorAll('t')].map(t=>t.textContent).join('')));
+  const sheetName=Object.keys(files).filter(k=>k.startsWith('xl/worksheets/')).sort()[0];
+  if(!sheetName)throw new Error('No worksheet found in the file');
+  const rows=[];
+  parse(files[sheetName]).querySelectorAll('sheetData > row').forEach(r=>{
+    const row=[];r.querySelectorAll('c').forEach(c=>{
+      const m=/^([A-Z]+)/.exec(c.getAttribute('r')||'');let ci=0;if(m)for(const ch of m[1])ci=ci*26+ch.charCodeAt(0)-64;ci=m?ci-1:row.length;
+      const t=c.getAttribute('t'),v=c.querySelector('v');let val='';
+      if(t==='s'&&v)val=shared[+v.textContent]??'';else if(t==='inlineStr')val=[...c.querySelectorAll('t')].map(x=>x.textContent).join('');else if(v)val=v.textContent;
+      row[ci]=val});
+    rows.push(Array.from(row,x=>x??''));
+  });
+  return rows;
+}
+function importOrders(){
+  modal(`<h2>Import orders from CSV / Excel</h2>
+  <p class="mut">Upload a spreadsheet with one order per row. You will see a review table before anything is saved.</p>
+  <div class="bar"><button class="b o s" onclick="downloadSampleCSV()">⬇ Sample CSV</button><button class="b o s" onclick="downloadSampleXLSX()">⬇ Sample Excel (.xlsx)</button></div>
+  <details style="margin:8px 0"><summary class="mut" style="cursor:pointer">Column guide</summary>
+   ${table([{h:'Column',f:r=>'<b>'+r[0]+'</b>'},{h:'',f:r=>r[1]==='required'?'<span class="neg">required</span>':'<span class="mut">optional</span>'},{h:'Notes',f:r=>esc(r[2])}],IMPORT_COLS)}
+   <p class="mut">Header names are matched loosely (for example "Phone" or "Quantity" also work). Keep the header in the first row. Only .csv and .xlsx are supported; for .xls, use Save As → CSV.</p></details>
+  <div class="row"><div><label>File (.csv or .xlsx) *</label><input id="imp_f" type="file" accept=".csv,.xlsx,.txt"></div>
+   <div><label>Default product (if the Product cell is empty)</label><select id="pp">${PRODUCTS.filter(p=>p.is_active).map(p=>`<option value="${p.product_id}">${esc(p.name)}</option>`).join('')}</select></div>
+   <div><label>Default qty</label><input id="pq" type="number" min="1" value="1"></div>
+   <div><label>Default parcel type</label><select id="ps">${SERVICES.map(s=>`<option value="${s.service_id}">${esc(s.name)}</option>`).join('')}</select></div>
+   <div><label>COD amount if empty (₹, optional)</label><input id="pa" type="number"></div></div>
+  <div class="bar"><button class="b g" onclick="readImport()">Read file</button><button class="b o" onclick="closeModal()">Cancel</button></div><div id="pres"></div>`);
+  document.querySelector('.modal>div').style.maxWidth='1150px';
+}
+async function readImport(){
+  await act(async()=>{
+    const f=document.getElementById('imp_f').files[0];if(!f)throw new Error('Choose a file first');
+    let grid;
+    if(/\.xlsx$/i.test(f.name))grid=await readXLSX(await f.arrayBuffer());
+    else if(/\.xls$/i.test(f.name))throw new Error('Old .xls files are not supported. Save the sheet as .xlsx or CSV and upload that.');
+    else grid=parseCSV(await f.text());
+    grid=grid.filter(r=>r.some(c=>String(c).trim()!==''));
+    if(grid.length<2)throw new Error('The file has no data rows');
+    const keys=grid[0].map(h=>HEADER_ALIAS[String(h).toLowerCase().replace(/[^a-z]/g,'')]||null);
+    const missing=['name','mobile'].filter(k=>!keys.includes(k));
+    if(missing.length)throw new Error('Header row must include: '+missing.map(k=>k==='name'?'Customer Name':'Mobile').join(', ')+'. Download the sample to see the layout.');
+    const rows=grid.slice(1).map(r=>{const o={};keys.forEach((k,i)=>{if(k)o[k]=String(r[i]??'').trim()});return o});
+    $('#pres').innerHTML='<p class="mut">Checking '+rows.length+' rows…</p>';
+    const res=await api('orders/check','POST',{rows});
+    const dp=+val('pp'),dq=+val('pq')||1,da=val('pa');
+    PASTE=res.rows.map(x=>({...x,product_id:x.product_id||dp,qty:x.qty||dq,amount:x.amount!=null?x.amount:(x.payment_method==='COD'&&da?+da:null),use:true,service_id:x.service_id||null}));
+    window._pservice=+val('ps');
+    renderPaste('file','');
   });
 }
 
