@@ -375,27 +375,45 @@ async function extractPaste(){
     const text=val('pt');if(!text.trim())throw new Error('Paste some text first');
     $('#pres').innerHTML='<p class="mut">Reading the messages…</p>';
     const r=await api('parse-orders','POST',{text});
-    PASTE=r.rows.map(x=>({...x,use:true}));
+    PASTE=r.rows.map(x=>({...x,use:true,payment_method:x.payment_method||'COD',amountSet:x.amount!=null}));
     renderPaste(r.engine,r.note);
   });
 }
+function pasteFlags(r){
+  return (r.flags||[]).filter(f=>!(f==='payment not stated'&&r.payment_method)&&!((f==='product not stated'||f.startsWith('unknown product'))&&r.product_id)&&!(f==='qty not stated'&&r.qty));
+}
+function pasteCheckHTML(r){const f=pasteFlags(r);return (f.length?esc(f.join(', ')):'OK')+(r.existing_customer?'<br><span class="mut">existing customer</span>':'')}
+function pasteCell(i){const r=PASTE[i],c=document.getElementById('pck'+i);if(!c)return;const f=pasteFlags(r);c.className=f.length?'neg':'pos';c.innerHTML=pasteCheckHTML(r);c.parentNode.style.background=f.length?'#fff7e6':''}
+function pasteAuto(i){
+  const r=PASTE[i];if(r.amountSet)return;
+  const p=PRODUCTS.find(x=>x.product_id===r.product_id);
+  r.amount=p&&r.qty?Math.round(p.selling_price*r.qty*100)/100:null;
+  const el=document.getElementById('pam'+i);if(el)el.value=r.amount??'';
+}
+function pasteProduct(i,v){
+  const r=PASTE[i];r.product_id=+v||null;
+  if(r.product_id&&!r.qty){r.qty=1;const q=document.getElementById('pqty'+i);if(q)q.value=1}
+  pasteAuto(i);pasteCell(i);
+}
+function pasteQty(i,v){const r=PASTE[i];r.qty=+v>0?+v:null;pasteAuto(i);pasteCell(i)}
+function pasteAmt(i,v){const r=PASTE[i];if(v===''){r.amountSet=false;pasteAuto(i)}else{r.amount=+v;r.amountSet=true}}
 function renderPaste(engine,note){
   const pr=PRODUCTS.filter(p=>p.is_active);
   const price=r=>{const p=PRODUCTS.find(x=>x.product_id===r.product_id);return p&&r.qty?p.selling_price*r.qty:''};
   $('#pres').innerHTML=`<h2 style="margin-top:16px">${PASTE.length} customers found <span class="mut">(${engine==='gemini'?'read by Gemini':engine==='file'?'from your file':'read by basic parser'})</span></h2>
   ${note?`<p class="neg">${esc(note)}</p>`:''}
-  <div class="tw"><table><thead><tr><th></th><th>Name</th><th>Mobile</th><th>Address</th><th>PIN</th><th>Pay</th><th>Product</th><th>Qty</th><th>Amount ₹</th><th>Check</th></tr></thead><tbody>${PASTE.map((r,i)=>`<tr style="${r.flags.length?'background:#fff7e6':''}">
+  <div class="tw"><table><thead><tr><th></th><th>Name</th><th>Mobile</th><th>Address</th><th>PIN</th><th>Pay</th><th>Product</th><th>Qty</th><th>Amount ₹</th><th>Check</th></tr></thead><tbody>${PASTE.map((r,i)=>`<tr style="${pasteFlags(r).length?'background:#fff7e6':''}">
    <td><input type="checkbox" ${r.use?'checked':''} onchange="PASTE[${i}].use=this.checked" style="width:auto"></td>
    <td><input value="${esc(r.name)}" onchange="PASTE[${i}].name=this.value"></td>
    <td><input value="${esc(r.mobile)}" style="min-width:110px" onchange="PASTE[${i}].mobile=this.value"></td>
    <td><textarea rows="2" style="min-width:180px" onchange="PASTE[${i}].address=this.value">${esc(r.address)}</textarea></td>
    <td><input value="${esc(r.pincode)}" style="width:80px" onchange="PASTE[${i}].pincode=this.value"></td>
    <td><select onchange="PASTE[${i}].payment_method=this.value"><option value="" ${!r.payment_method?'selected':''}></option><option ${r.payment_method==='COD'?'selected':''}>COD</option><option ${r.payment_method==='PREPAID'?'selected':''}>PREPAID</option></select></td>
-   <td><select onchange="PASTE[${i}].product_id=+this.value||null"><option value=""></option>${pr.map(p=>`<option value="${p.product_id}" ${p.product_id===r.product_id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></td>
-   <td><input type="number" min="1" value="${r.qty??''}" style="width:60px" onchange="PASTE[${i}].qty=+this.value||null"></td>
-   <td><input type="number" value="${r.amount??''}" placeholder="${price(r)}" style="width:90px" onchange="PASTE[${i}].amount=this.value===''?null:+this.value"></td>
-   <td class="${r.flags.length?'neg':'pos'}">${r.flags.length?esc(r.flags.join(', ')):'OK'}${r.existing_customer?'<br><span class="mut">existing customer</span>':''}</td></tr>`).join('')}</tbody></table></div>
-  <p class="mut">Blank cells were not in your text: fill them in, or the row cannot be saved. Payment, product and qty are required to save. Empty amount = the product's selling price × qty. Untick rows you do not want.</p>
+   <td><select onchange="pasteProduct(${i},this.value)"><option value=""></option>${pr.map(p=>`<option value="${p.product_id}" ${p.product_id===r.product_id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></td>
+   <td><input id="pqty${i}" type="number" min="1" value="${r.qty??''}" style="width:60px" oninput="pasteQty(${i},this.value)"></td>
+   <td><input id="pam${i}" type="number" step="0.01" value="${r.amount??''}" placeholder="${price(r)}" style="width:90px" oninput="pasteAmt(${i},this.value)"></td>
+   <td id="pck${i}" class="${pasteFlags(r).length?'neg':'pos'}">${pasteCheckHTML(r)}</td></tr>`).join('')}</tbody></table></div>
+  <p class="mut">Payment starts as COD. Product, qty and amount are only filled if they were in your text. When you choose a product yourself, qty becomes 1 and the amount becomes its selling price; changing the qty updates the amount. An amount that came from your text, or that you type, is kept. Untick rows you do not want.</p>
   <div class="bar"><button class="b g" onclick="savePaste()">Save orders</button></div>`;
 }
 async function savePaste(){
@@ -534,7 +552,7 @@ async function readImport(){
     const rows=grid.slice(1).map(r=>{const o={};keys.forEach((k,i)=>{if(k)o[k]=String(r[i]??'').trim()});return o});
     $('#pres').innerHTML='<p class="mut">Checking '+rows.length+' rows…</p>';
     const res=await api('orders/check','POST',{rows});
-    PASTE=res.rows.map(x=>({...x,use:true,service_id:x.service_id||null}));
+    PASTE=res.rows.map(x=>({...x,use:true,service_id:x.service_id||null,amountSet:x.amount!=null}));
     renderPaste('file','');
   });
 }
