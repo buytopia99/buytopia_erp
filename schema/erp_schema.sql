@@ -134,7 +134,7 @@ CREATE TABLE sales_order (
     batch_id       INTEGER REFERENCES dispatch_batch (batch_id),
     bill_file      TEXT,
     status         TEXT NOT NULL DEFAULT 'new'
-                   CHECK (status IN ('new', 'packed', 'dispatched', 'delivered', 'returned', 'cancelled')),
+                   CHECK (status IN ('new', 'in_dispatch', 'label_printed', 'packed', 'dispatched', 'delivered', 'returned', 'cancelled')),
     notes          TEXT
 );
 CREATE INDEX idx_order_date ON sales_order (ordered_at);

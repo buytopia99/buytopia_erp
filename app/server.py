@@ -251,6 +251,7 @@ ORDER_SELECT = """SELECT o.order_id, o.order_code, o.ordered_at, o.payment_metho
     c.customer_id, c.name AS customer, c.mobile, b.name AS batch, cs.name AS service,
     (SELECT SUM(amount) FROM sales_order_line WHERE order_id=o.order_id) AS amount,
     (SELECT SUM(cost) FROM sales_order_line WHERE order_id=o.order_id) AS cost,
+    (SELECT SUM(qty) FROM sales_order_line WHERE order_id=o.order_id) AS qty,
     (SELECT group_concat(p.name || ' x' || l.qty, ', ') FROM sales_order_line l JOIN product p ON p.product_id=l.product_id
        WHERE l.order_id=o.order_id) AS items,
     (SELECT barcode FROM shipment WHERE order_id=o.order_id LIMIT 1) AS barcode
@@ -266,6 +267,10 @@ def orders(db, params, q, body):
         term = "%" + q["q"] + "%"
         where.append("(o.order_code LIKE ? OR c.name LIKE ? OR c.mobile LIKE ? OR EXISTS (SELECT 1 FROM shipment s WHERE s.order_id=o.order_id AND s.barcode LIKE ?))")
         args += [term, term, term, term]
+    if q.get("statuses"):
+        sts = [x for x in q["statuses"].split(",") if x]
+        where.append("o.status IN (%s)" % ",".join("?" * len(sts)))
+        args += sts
     for key, col in (("status", "o.status"), ("batch_id", "o.batch_id"), ("payment", "o.payment_method"), ("service_id", "o.service_id")):
         if q.get(key):
             where.append(col + "=?")
@@ -324,7 +329,7 @@ def order_create(db, params, q, body):
         need(body, "customer_name", "mobile")
         cid, aid = make_customer(db, body["customer_name"], body["mobile"], body.get("alt_mobile"), body.get("address"))
     code = next_code(db, "ORD")
-    batch = body.get("batch_id") or None  # dispatch batches are retired; kept only on old orders
+    batch = body.get("batch_id") or (one(db, "SELECT batch_id FROM dispatch_batch WHERE is_active=1") or {}).get("batch_id")
     cur = db.execute("INSERT INTO sales_order (order_code, customer_id, address_id, ordered_at, payment_method, service_id, batch_id, status, notes) VALUES (?,?,?,?,?,?,?,?,?)",
                      (code, cid, aid, now(), body["payment_method"], body.get("service_id"), batch, "new", body.get("notes")))
     oid = cur.lastrowid
@@ -344,7 +349,7 @@ def order_create(db, params, q, body):
 @route("PATCH", r"/api/orders/(?P<id>\d+)")
 def order_update(db, params, q, body):
     fields = {k: body[k] for k in ("status", "batch_id", "service_id", "notes", "payment_method") if k in body}
-    if "status" in fields and fields["status"] not in ("new", "packed", "dispatched", "delivered", "returned", "cancelled"):
+    if "status" in fields and fields["status"] not in ("new", "in_dispatch", "label_printed", "packed", "dispatched", "delivered", "returned", "cancelled"):
         raise ApiError("invalid status")
     if not fields:
         raise ApiError("nothing to update")
@@ -359,15 +364,10 @@ def order_update(db, params, q, body):
     return {"ok": True}
 
 
-@route("POST", r"/api/orders/(?P<id>\d+)/delete")
-def order_delete(db, params, q, body):
-    """Permanently remove an order with its lines, tracking, returns and the stock movements they caused."""
-    oid = int(params["id"])
+def _delete_order(db, oid):
     o = one(db, "SELECT order_id, order_code FROM sales_order WHERE order_id=?", (oid,))
     if not o:
         raise ApiError("order not found", 404)
-    if body.get("confirm") != o["order_code"]:
-        raise ApiError("confirmation does not match the order code")
     rets = [r["return_id"] for r in rows(db, "SELECT return_id FROM return_order WHERE order_id=?", (oid,))]
     for rid in rets:
         db.execute("DELETE FROM stock_movement WHERE ref_table='return_order' AND ref_id=?", (rid,))
@@ -376,7 +376,57 @@ def order_delete(db, params, q, body):
     db.execute("DELETE FROM packing_scan WHERE order_id=?", (oid,))
     db.execute("DELETE FROM shipment WHERE order_id=?", (oid,))
     db.execute("DELETE FROM sales_order WHERE order_id=?", (oid,))
-    return {"deleted": o["order_code"], "returns_removed": len(rets)}
+    return o["order_code"], len(rets)
+
+
+@route("POST", r"/api/orders/(?P<id>\d+)/delete")
+def order_delete(db, params, q, body):
+    """Permanently remove an order with its lines, tracking, returns and the stock movements they caused."""
+    oid = int(params["id"])
+    o = one(db, "SELECT order_code FROM sales_order WHERE order_id=?", (oid,))
+    if not o:
+        raise ApiError("order not found", 404)
+    if body.get("confirm") != o["order_code"]:
+        raise ApiError("confirmation does not match the order code")
+    code, n = _delete_order(db, oid)
+    return {"deleted": code, "returns_removed": n}
+
+
+@route("POST", "/api/orders/bulk-delete")
+def orders_bulk_delete(db, params, q, body):
+    """Delete several orders at once. The caller must type DELETE <count>. All or nothing."""
+    ids = sorted({int(x) for x in (body.get("order_ids") or [])})
+    if not ids:
+        raise ApiError("select at least one order")
+    if len(ids) > 1000:
+        raise ApiError("delete at most 1000 orders at a time")
+    if str(body.get("confirm", "")).strip().upper() != f"DELETE {len(ids)}":
+        raise ApiError(f"type DELETE {len(ids)} to confirm")
+    codes = [_delete_order(db, oid)[0] for oid in ids]
+    return {"deleted": len(codes), "codes": codes[:20]}
+
+
+@route("POST", "/api/orders/bulk-status")
+def orders_bulk_status(db, params, q, body):
+    """Move orders through the dispatch steps: new -> in_dispatch -> label_printed (or back to new)."""
+    ids = sorted({int(x) for x in (body.get("order_ids") or [])})
+    to = body.get("status")
+    allowed = {"in_dispatch": ("new", "packed"), "label_printed": ("in_dispatch", "label_printed"), "new": ("in_dispatch", "label_printed")}
+    if to not in allowed:
+        raise ApiError("status must be in_dispatch, label_printed or new")
+    if not ids:
+        raise ApiError("select at least one order")
+    moved = skipped = 0
+    for oid in ids:
+        o = one(db, "SELECT status FROM sales_order WHERE order_id=?", (oid,))
+        busy = to == "new" and one(db, "SELECT 1 AS x FROM shipment WHERE order_id=?", (oid,))
+        if not o or o["status"] not in allowed[to] or busy:
+            skipped += 1
+            continue
+        if o["status"] != to:
+            db.execute("UPDATE sales_order SET status=? WHERE order_id=?", (to, oid))
+        moved += 1
+    return {"moved": moved, "skipped": skipped}
 
 
 @route("POST", r"/api/orders/(?P<id>\d+)/return")
@@ -552,58 +602,14 @@ def scan(db, params, q, body):
                     (one(db, "SELECT SUM(amount) AS a FROM sales_order_line WHERE order_id=?", (order["order_id"],))["a"]
                      if order and order["payment_method"] == "COD" else None), today()))
     if order:
-        db.execute("UPDATE sales_order SET status='dispatched' WHERE order_id=? AND status IN ('new','packed')", (order["order_id"],))
+        db.execute("UPDATE sales_order SET status='dispatched' WHERE order_id=? AND status IN ('new','in_dispatch','label_printed','packed')", (order["order_id"],))
     return {"ok": True, "barcode": barcode}
-
-
-@route("POST", "/api/orders/move-dispatch")
-def move_dispatch(db, params, q, body):
-    """Put orders into the dispatch queue (status 'packed') or send them back to 'new'."""
-    ids = [int(x) for x in (body.get("order_ids") or [])][:2000]
-    if not ids:
-        raise ApiError("select at least one order")
-    to = body.get("to", "packed")
-    if to not in ("packed", "new"):
-        raise ApiError("invalid target")
-    frm = "new" if to == "packed" else "packed"
-    moved = skipped = 0
-    for oid in ids:
-        o = one(db, "SELECT status FROM sales_order WHERE order_id=?", (oid,))
-        busy = to == "new" and one(db, "SELECT 1 AS x FROM shipment WHERE order_id=?", (oid,))
-        if not o or o["status"] != frm or busy:
-            skipped += 1
-            continue
-        db.execute("UPDATE sales_order SET status=? WHERE order_id=?", (to, oid))
-        moved += 1
-    return {"moved": moved, "skipped": skipped}
-
-
-@route("POST", "/api/scan/bulk")
-def scan_bulk(db, params, q, body):
-    """Save drafted (order ID, tracking ID) pairs. All-or-nothing; each order must be in the dispatch queue."""
-    pairs = body.get("pairs") or []
-    if not pairs:
-        raise ApiError("nothing to save")
-    if len(pairs) > 500:
-        raise ApiError("save at most 500 pairs at a time")
-    for i, pr in enumerate(pairs, start=1):
-        code = str(pr.get("order_code") or "").strip()
-        o = one(db, "SELECT status FROM sales_order WHERE order_code=?", (code,))
-        try:
-            if not o:
-                raise ApiError("order not found: " + code, 404)
-            if o["status"] != "packed":
-                raise ApiError(f"order {code} is not in the dispatch queue (status {o['status']})")
-            scan(db, {}, {}, {"barcode": pr.get("barcode"), "order_code": code})
-        except ApiError as e:
-            raise ApiError(f"pair {i} ({code} / {pr.get('barcode')}): {e}")
-    return {"saved": len(pairs)}
 
 
 @route("GET", "/api/labels")
 def labels(db, params, q, body):
     """Everything needed to print 4x6 bills/labels for a batch, or for specific orders."""
-    where, args = ["o.status IN ('new','packed','dispatched')"], []
+    where, args = ["o.status IN ('new','in_dispatch','label_printed','packed','dispatched')"], []
     if q.get("order_ids"):
         ids = [int(x) for x in q["order_ids"].split(",") if x.strip().isdigit()][:500]
         where = ["o.order_id IN (%s)" % ",".join("?" * len(ids))]
@@ -612,9 +618,6 @@ def labels(db, params, q, body):
         if q.get("batch_id"):
             where.append("o.batch_id=?")
             args.append(q["batch_id"])
-        if q.get("queue") == "1":
-            where = ["o.status='packed'"]
-            q = dict(q, unscanned="1")
         if q.get("unscanned") == "1":
             where.append("NOT EXISTS (SELECT 1 FROM shipment s WHERE s.order_id=o.order_id)")
     orders = rows(db, f"""SELECT o.order_id, o.order_code, o.payment_method, sv.name AS service, c.name, c.mobile,
@@ -712,7 +715,7 @@ def tracking_import(db, params, q, body):
             cur = db.execute("INSERT OR IGNORE INTO tracking_event (shipment_id, seen_at, status, event_text) VALUES (?,?,?,?)", (sid, now(), status, event))
             events += cur.rowcount
         if status == "Delivered":
-            db.execute("UPDATE sales_order SET status='delivered' WHERE order_id=(SELECT order_id FROM shipment WHERE shipment_id=?) AND status IN ('new','packed','dispatched')", (sid,))
+            db.execute("UPDATE sales_order SET status='delivered' WHERE order_id=(SELECT order_id FROM shipment WHERE shipment_id=?) AND status IN ('new','in_dispatch','label_printed','packed','dispatched')", (sid,))
         updated += 1
     return {"processed": updated, "new_shipments": created, "new_events": events}
 
@@ -735,17 +738,11 @@ def export_courier(db, params, q, body):
              (SELECT SUM(amount) FROM sales_order_line WHERE order_id=o.order_id) AS amount
              FROM shipment s JOIN sales_order o ON o.order_id=s.order_id JOIN customer c ON c.customer_id=o.customer_id
              LEFT JOIN address a ON a.address_id=o.address_id LEFT JOIN shipment_dimensions d ON d.shipment_id=s.shipment_id
-             WHERE o.status IN ('new','packed','dispatched')"""
+             WHERE o.status IN ('new','in_dispatch','label_printed','packed','dispatched')"""
     args = []
     if q.get("batch_id"):
         sql += " AND o.batch_id=?"
         args.append(q["batch_id"])
-    if q.get("from"):
-        sql += " AND s.booked_on>=?"
-        args.append(q["from"])
-    if q.get("to"):
-        sql += " AND s.booked_on<=?"
-        args.append(q["to"])
     sql += " ORDER BY o.ordered_at"
     out = io.StringIO()
     w = csv.writer(out)
@@ -1096,7 +1093,7 @@ def normalize_rows(db, parsed, products):
             flags.append("PIN missing")
         existing = one(db, "SELECT customer_id, name FROM customer WHERE mobile=?", (mobile,)) if mobile else None
         recent = one(db, """SELECT o.order_code FROM sales_order o JOIN customer c ON c.customer_id=o.customer_id
-                            WHERE c.mobile=? AND o.status IN ('new','packed','dispatched') ORDER BY o.ordered_at DESC LIMIT 1""", (mobile,)) if mobile else None
+                            WHERE c.mobile=? AND o.status IN ('new','in_dispatch','label_printed','packed','dispatched') ORDER BY o.ordered_at DESC LIMIT 1""", (mobile,)) if mobile else None
         if recent:
             flags.append("open order " + recent["order_code"])
         out.append({"name": str(r.get("name") or "").strip(), "address": str(r.get("address") or "").strip(), "pincode": pin, "mobile": mobile,

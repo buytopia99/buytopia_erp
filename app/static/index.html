@@ -42,7 +42,7 @@ label{display:block;font-size:12px;color:var(--mut);margin-bottom:3px}
 .row{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin-bottom:12px}
 .bar{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}.bar input,.bar select{width:auto;min-width:160px}
 .tag{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:600;background:#e8ecf5;color:var(--navy)}
-.tag.new{background:#fdf1d3;color:#8a6410}.tag.packed,.tag.dispatched{background:#dde8fb;color:#1E3A6E}
+.tag.in_dispatch{background:#ece1f7;color:#5a2d91}.tag.label_printed{background:#d6eef2;color:#0e5b6b}.tag.new{background:#fdf1d3;color:#8a6410}.selbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#fff7e0;border:1px solid #C9A95C;padding:8px 12px;border-radius:8px;margin:8px 0}.tag.packed,.tag.dispatched{background:#dde8fb;color:#1E3A6E}
 .tag.delivered,.tag.done,.tag.closed,.tag.Delivered{background:#d9f1e6;color:var(--ok)}
 .tag.returned,.tag.cancelled,.tag.pending,.tag.NotDelivered{background:#fbe0dc;color:var(--bad)}
 .mut{color:var(--mut)}.pos{color:var(--ok)}.neg{color:var(--bad)}
@@ -90,7 +90,7 @@ function toast(msg,err){const t=document.createElement('div');t.className='toast
 async function act(fn){try{return await fn()}catch(e){toast(e.message,true)}}
 function modal(html){$('#modal').innerHTML='<div class="modal" onclick="if(event.target===this)closeModal()"><div>'+html+'</div></div>'}
 function closeModal(){$('#modal').innerHTML=''}
-const tag=s=>`<span class="tag ${esc(String(s).replace(/ /g,''))}">${esc(s)}</span>`;
+const tag=s=>`<span class="tag ${esc(String(s).replace(/ /g,''))}">${esc(String(s).replace(/_/g,' '))}</span>`;
 const val=id=>document.getElementById(id).value;
 
 const PAGES=[
@@ -147,9 +147,12 @@ function fpreset(id,a,b){const f=document.getElementById(id+'_from'),t=document.
 function more(id,n,def){return n>=Number(fvals(id).limit||def)?' · showing the first '+n+' — raise “Show” to see more':''}
 function fsum(id,text){const e=document.getElementById(id+'_sum');if(e)e.textContent=text}
 function plain(h){const d=document.createElement('div');d.innerHTML=h;return d.textContent.trim()}
-function listTable(id,cols,data,rowAttr,name){
-  LIST[id]={cols,data,rowAttr,name:name||id,sort:null};renderList(id);
+function listTable(id,cols,data,rowAttr,name,select){
+  LIST[id]={cols,data,rowAttr,name:name||id,sort:null,select};renderList(id);
 }
+const SEL={so:new Set(),dq:new Set()};
+function selAll(id,on){const L=LIST[id],S=L.select;L.data.forEach(r=>on?S.set.add(S.key(r)):S.set.delete(S.key(r)));renderList(id);S.after&&S.after()}
+function selOne(id,k,on){const S=LIST[id].select;on?S.set.add(k):S.set.delete(k);renderList(id);S.after&&S.after()}
 function sortList(id,i){const L=LIST[id];L.sort=L.sort&&L.sort.i===i?{i,dir:-L.sort.dir}:{i,dir:1};renderList(id)}
 function renderList(id){
   const L=LIST[id],host=document.getElementById(id);if(!host)return;
@@ -158,8 +161,9 @@ function renderList(id){
     d.sort((a,b)=>{let x=f(a),y=f(b);x=x==null?'':x;y=y==null?'':y;
       const r=(typeof x==='number'&&typeof y==='number')?x-y:String(x).localeCompare(String(y),undefined,{numeric:true});return r*L.sort.dir})}
   if(!d.length){host.innerHTML='<p class="mut">No records match these filters.</p>';return}
-  host.innerHTML=`<div class="tw"><table><thead><tr>${L.cols.map((c,i)=>`<th class="${c.n?'n':''} srt" onclick="sortList('${id}',${i})">${c.h}${L.sort&&L.sort.i===i?(L.sort.dir>0?' ▲':' ▼'):''}</th>`).join('')}</tr></thead><tbody>${
-   d.map(r=>`<tr ${L.rowAttr?L.rowAttr(r):''}>${L.cols.map(c=>`<td class="${c.n?'n':''}">${c.f(r)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+  const S=L.select,allOn=S&&d.length&&d.every(r=>S.set.has(S.key(r)));
+  host.innerHTML=`<div class="tw"><table><thead><tr>${S?`<th style="width:28px"><input type="checkbox" style="width:auto" ${allOn?'checked':''} onclick="selAll('${id}',this.checked)" title="Select all shown"></th>`:''}${L.cols.map((c,i)=>`<th class="${c.n?'n':''} srt" onclick="sortList('${id}',${i})">${c.h}${L.sort&&L.sort.i===i?(L.sort.dir>0?' ▲':' ▼'):''}</th>`).join('')}</tr></thead><tbody>${
+   d.map(r=>`<tr ${L.rowAttr?L.rowAttr(r):''}>${S?`<td onclick="event.stopPropagation()"><input type="checkbox" style="width:auto" ${S.set.has(S.key(r))?'checked':''} onchange="selOne('${id}',${JSON.stringify(S.key(r)).replace(/"/g,'&quot;')},this.checked)"></td>`:''}${L.cols.map(c=>`<td class="${c.n?'n':''}">${c.f(r)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
    <p style="margin:10px 0 0"><button class="b o s" onclick="exportList('${id}')">Download CSV</button></p>`;
 }
 function exportList(id){
@@ -199,7 +203,7 @@ async function loadRef(){[PRODUCTS,SERVICES]=await Promise.all([api('products'),
 VIEWS.sales=async v=>{
   await loadRef();
   const [batches]=await Promise.all([api('batches')]);
-  v.innerHTML=head('Sales','<button class="b o" onclick="importOrders()">Import CSV / Excel</button><button class="b o" onclick="pasteOrders()">Paste orders</button><button class="b o" onclick="moveForm()">Move to dispatch</button><button class="b g" onclick="orderForm()">+ New order</button>')+`
+  v.innerHTML=head('Sales','<button class="b o" onclick="importOrders()">Import CSV / Excel</button><button class="b o" onclick="pasteOrders()">Paste orders</button><button class="b g" onclick="orderForm()">+ New order</button>')+`
   <div class="card"><div class="bar"><button class="b s" id="tab_o" onclick="salesTab('o')">Orders</button><button class="b o s" id="tab_r" onclick="salesTab('r')">Returns</button></div>
   <div id="stab"></div></div>`;
   window._batches=batches;salesTab('o');
@@ -211,14 +215,14 @@ function salesTab(t){
     $('#stab').innerHTML=fbar('so',[
       {k:'q',label:'Search',ph:'order, name, mobile, tracking',w:'220px'},
       {k:'from',label:'From',type:'date'},{k:'to',label:'To',type:'date'},
-      {k:'status',label:'Status',type:'select',opts:[['','All'],...['new','packed','dispatched','delivered','returned','cancelled'].map(s=>[s,s])]},
+      {k:'status',label:'Status',type:'select',opts:[['','All'],...['new','in_dispatch','label_printed','packed','dispatched','delivered','returned','cancelled'].map(s=>[s,s.replace(/_/g,' ')])]},
       {k:'payment',label:'Payment',type:'select',opts:[['','All'],['COD','COD'],['PREPAID','Prepaid']]},
       {k:'service_id',label:'Parcel type',type:'select',opts:optsFrom(SERVICES,'service_id','name','All')},
       {k:'product_id',label:'Product',type:'select',opts:prod},
       {k:'batch_id',label:'Batch',type:'select',opts:optsFrom(window._batches,'batch_id','name','All batches')},
       {k:'has_tracking',label:'Tracking',type:'select',opts:[['','Any'],['1','Has tracking'],['0','No tracking yet']]},
       {k:'min_amount',label:'Min ₹',type:'number'},{k:'max_amount',label:'Max ₹',type:'number'},
-      {k:'limit',label:'Show',type:'select',opts:[['200','200'],['500','500'],['1000','1000'],['5000','All (up to 5000)']]}],loadOrders,true)+'<div id="so"></div>';
+      {k:'limit',label:'Show',type:'select',opts:[['200','200'],['500','500'],['1000','1000'],['5000','All (up to 5000)']]}],loadOrders,true)+'<div id="so_bar"></div><div id="so"></div>';
     loadOrders();
   }else{
     $('#stab').innerHTML=fbar('sr',[
@@ -231,12 +235,38 @@ function salesTab(t){
 async function loadOrders(){
   const q=fqs('so');const data=await api('orders?'+(q?q+'&':'')+(fvals('so').limit?'':'limit=200'));
   const amt=data.reduce((a,r)=>a+(r.amount||0),0),cost=data.reduce((a,r)=>a+(r.cost||0),0);
+  const have=new Set(data.map(r=>r.order_id));[...SEL.so].forEach(i=>have.has(i)||SEL.so.delete(i));
   fsum('so',`${data.length} orders · sales ${inr(amt)} · profit ${inr(amt-cost)}`+more('so',data.length,200));
   listTable('so',[
    {h:'Order',f:r=>esc(r.order_code),s:r=>r.order_code},{h:'Date',f:r=>fmt(r.ordered_at),s:r=>r.ordered_at},{h:'Customer',f:r=>esc(r.customer)+'<br><span class="mut">'+esc(r.mobile)+'</span>',s:r=>r.customer},
    {h:'Items',f:r=>esc(r.items)},{h:'Pay',f:r=>esc(r.payment_method),s:r=>r.payment_method},{h:'Service',f:r=>esc(r.service||''),s:r=>r.service||''},
    {h:'Amount',n:1,f:r=>inr(r.amount),s:r=>r.amount},{h:'Profit',n:1,f:r=>inr(r.amount-r.cost),s:r=>r.amount-r.cost},{h:'Status',f:r=>tag(r.status),s:r=>r.status}],data,
-   r=>`class="click" onclick="orderDetail(${r.order_id})"`,'orders');
+   r=>`class="click" onclick="orderDetail(${r.order_id})"`,'orders',{set:SEL.so,key:r=>r.order_id,after:salesSelBar});
+  salesSelBar();
+}
+function salesSelBar(){
+  const n=SEL.so.size,h=document.getElementById('so_bar');if(!h)return;
+  h.innerHTML=n?`<div class="selbar"><b>${n} selected</b><button class="b s" onclick="bulkDispatch()">Add to dispatch</button><button class="b s" style="background:#b3261e;color:#fff" onclick="bulkDeleteForm()">Delete…</button><button class="b o s" onclick="SEL.so.clear();loadOrders()">Clear selection</button></div>`:'';
+}
+async function bulkDispatch(){
+  await act(async()=>{
+    const r=await api('orders/bulk-status','POST',{order_ids:[...SEL.so],status:'in_dispatch'});
+    SEL.so.clear();toast(r.moved+' order(s) added to dispatch'+(r.skipped?` · ${r.skipped} skipped (only new orders can be added)`:''));loadOrders();
+  });
+}
+function bulkDeleteForm(){
+  const n=SEL.so.size;if(!n)return;
+  modal(`<h2 class="neg">Delete ${n} order${n>1?'s':''}?</h2>
+  <p>This permanently removes the selected orders with their product lines, tracking records, linked returns and stock movements. Stock goes back as if they never happened. Customers stay. <b>This cannot be undone.</b></p>
+  <label>To confirm, type <b>DELETE ${n}</b></label>
+  <input id="bd_c" autocomplete="off" oninput="bd_b.disabled=this.value.trim().toUpperCase()!=='DELETE ${n}'">
+  <div class="bar" style="margin-top:12px"><button id="bd_b" class="b" style="background:#b3261e;color:#fff" disabled onclick="bulkDeleteDo()">Delete permanently</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
+}
+async function bulkDeleteDo(){
+  await act(async()=>{
+    const r=await api('orders/bulk-delete','POST',{order_ids:[...SEL.so],confirm:val('bd_c')});
+    SEL.so.clear();closeModal();toast(r.deleted+' order(s) deleted');loadOrders();
+  });
 }
 async function loadReturns(){
   const data=await api('returns?'+fqs('sr'));
@@ -286,7 +316,7 @@ async function orderDetail(id){
     <p>Tracking: ${o.shipments.length?o.shipments.map(s=>esc(s.barcode)+' '+(s.current_status?tag(s.current_status):'')).join(', '):'<span class="mut">none yet</span>'}</p>
     ${o.returns.length?'<p class="neg">Returned: '+o.returns.map(r=>esc(r.return_code)+' ('+inr(r.return_amount)+')').join(', ')+'</p>':''}
     <div class="bar">
-     <select id="ns">${['new','packed','dispatched','delivered','cancelled'].map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select>
+     <select id="ns">${['new','in_dispatch','label_printed','packed','dispatched','delivered','cancelled'].map(s=>`<option value="${s}" ${s===o.status?'selected':''}>${s.replace(/_/g,' ')}</option>`).join('')}</select>
      <button class="b" onclick="setStatus(${o.order_id})">Update status</button>
      <button class="b o" onclick="returnForm(${o.order_id})">Record return</button>
      <button class="b o" onclick="printLabels(${o.order_id})">Print label</button>
@@ -740,11 +770,12 @@ function labelHTML(o,co,base){
   <div class="ty">Thank you for choosing ${esc(co.name?co.name[0]+co.name.slice(1).toLowerCase():'Buytopia')}.</div></div>`;
 }
 async function printLabels(orderId){
+  if(orderId)return openLabels([orderId],false);
   const w=window.open('','_blank');
   if(!w){toast('Allow pop-ups for this page to open the labels',true);return}
   w.document.write('<p style="font-family:Arial;padding:20px">Preparing labels…</p>');
   try{
-    const q=orderId?'order_ids='+orderId:'queue=1';
+    const q=orderId?'order_ids='+orderId:`batch_id=${val('lb_b')}&unscanned=${document.getElementById('lb_u').checked?1:0}`;
     const d=await api('labels?'+q);
     if(!d.orders.length){w.close();toast('No orders to print for this selection',true);return}
     const base=location.origin;
@@ -758,103 +789,119 @@ async function printLabels(orderId){
 
 /* ---------- Dispatch ---------- */
 VIEWS.dispatch=async v=>{
-  const queue=await api('orders?status=packed&has_tracking=0&limit=1000');
-  SC.q={};queue.forEach(o=>SC.q[o.order_code.toUpperCase()]=o);
-  const today=new Date().toISOString().slice(0,10);
-  v.innerHTML=head('Packing & dispatch',`<button class="b o" onclick="printLabels()">Print bills (${queue.length})</button><button class="b g" onclick="moveForm()">Move orders to dispatch</button>`)+`
-  <div class="split">
-   <div class="card"><h2>Scan parcels</h2>
-    <p class="mut">Scan the order ID on the bill, then the tracking ID on the parcel. Nothing to press: the pair is added to the draft below. It is only saved when you press <b>Save all</b>.</p>
-    <input id="s_in" autocomplete="off" autofocus placeholder="Scanner input: keep the cursor here" oninput="scanInput()" onkeydown="scanKey(event)" onblur="scanRefocus()" style="font-size:18px;padding:12px">
-    <div id="s_state" style="margin:10px 0;padding:12px;border-radius:8px;background:#eef2fa;font-weight:600"></div>
-    <div id="s_draft"></div></div>
-   <div class="card"><h2>Dispatch queue <span class="mut">(${queue.length} waiting for scan)</span></h2>
-    ${queue.length?table([{h:'',f:r=>`<input type="checkbox" class="qb" value="${r.order_id}" style="width:auto">`},{h:'Order',f:r=>esc(r.order_code)},{h:'Customer',f:r=>esc(r.customer)},{h:'Items',f:r=>esc(r.items||'')},{h:'Amount',n:1,f:r=>inr(r.amount)},{h:'',f:r=>SC.draft.some(d=>d.order_code===r.order_code)?'<span class="tag done">scanned</span>':''}],queue):'<p class="mut">Nothing in the queue. Use "Move orders to dispatch" to add orders.</p>'}
-    ${queue.length?'<div class="bar" style="margin-top:8px"><button class="b o s" onclick="moveBack()">Move selected back to new orders</button></div>':''}
-    <h2 style="margin-top:18px">Courier file</h2>
-    <p class="mut">Orders with a saved tracking ID, by booking date.</p>
-    <div class="bar"><input id="cf_f" type="date" value="${today}"><input id="cf_t" type="date" value="${today}"><button class="b" onclick="location.href='/api/export/courier?from='+val('cf_f')+'&to='+val('cf_t')">Download courier CSV</button></div></div>
-  </div>`;
-  renderScan();setTimeout(()=>{const i=document.getElementById('s_in');if(i)i.focus()},100);
-};
-const SC={q:{},pending:null,draft:JSON.parse(localStorage.getItem('scan_draft')||'[]'),t:null};
-const TRK=/^[A-Z]{2}\d{9}IN$/,ORD=/^([0-9A-F]{8}|ORD-\d{6})$/;
-function beep(ok){try{const a=SC.ac||(SC.ac=new (window.AudioContext||window.webkitAudioContext)());const o=a.createOscillator(),g=a.createGain();o.connect(g);g.connect(a.destination);o.frequency.value=ok?880:220;g.gain.value=.15;o.start();o.stop(a.currentTime+(ok?.12:.4))}catch(e){}}
-function scanRefocus(){setTimeout(()=>{const i=document.getElementById('s_in');if(i&&!document.querySelector('.modal')&&!['INPUT','SELECT','TEXTAREA','BUTTON'].includes((document.activeElement||{}).tagName))i.focus()},150)}
-function scanKey(e){if(e.key==='Enter'){e.preventDefault();clearTimeout(SC.t);scanCommit()}else if(e.key==='Escape'){SC.pending=null;e.target.value='';renderScan()}}
-function scanInput(){
-  clearTimeout(SC.t);const v=document.getElementById('s_in').value.trim().toUpperCase();
-  SC.t=setTimeout(scanCommit,(TRK.test(v)||ORD.test(v))?60:900);
-}
-function scanCommit(){
-  const i=document.getElementById('s_in');if(!i)return;let v=i.value.replace(/\s+/g,'').toUpperCase();i.value='';
-  while(v){const m=v.match(/^([A-Z]{2}\d{9}IN|ORD-\d{6}|[0-9A-F]{8})/);if(!m){scanHandle(v);break}scanHandle(m[1]);v=v.slice(m[1].length)}
-}
-function scanMsg(t,bad){const s=document.getElementById('s_state');if(!s)return;s.style.background=bad?'#fdecea':'#e6f4ea';s.style.color=bad?'#a32d2d':'#1e6b34';s.textContent=t;beep(!bad)}
-function scanHandle(v){
-  if(TRK.test(v)){
-    if(!SC.pending)return scanMsg('Scan the ORDER ID from the bill first (tracking ID '+v+' ignored)',true);
-    if(SC.draft.some(d=>d.barcode===v))return scanMsg('Tracking ID '+v+' is already in the draft',true);
-    const o=SC.pending;SC.draft.push({order_code:o.order_code,barcode:v,customer:o.customer,items:o.items});SC.pending=null;
-    localStorage.setItem('scan_draft',JSON.stringify(SC.draft));renderScan();scanMsg(o.order_code+' ↔ '+v+' added to draft');return;
-  }
-  if(ORD.test(v)){
-    const o=SC.q[v];
-    if(!o)return scanMsg('Order '+v+' is not in the dispatch queue. Move it to dispatch first.',true);
-    if(SC.draft.some(d=>d.order_code===o.order_code))return scanMsg('Order '+v+' is already in the draft',true);
-    SC.pending=o;renderScan();beep(true);return;
-  }
-  scanMsg('Not recognised: '+v,true);
-}
-function renderScan(){
-  const s=document.getElementById('s_state'),d=document.getElementById('s_draft');if(!s)return;
-  if(SC.pending){s.style.background='#fff7e6';s.style.color='#7a5200';s.innerHTML='Order <b>'+esc(SC.pending.order_code)+'</b> · '+esc(SC.pending.customer)+' · '+esc(SC.pending.items||'')+'<br>Now scan the TRACKING ID'}
-  else if(!s.dataset.msg){s.style.background='#eef2fa';s.style.color='#1E3A6E';s.textContent='Ready: scan an order ID'}
-  d.innerHTML=`<h2 style="margin-top:6px">Draft <span class="mut">(${SC.draft.length} pair${SC.draft.length===1?'':'s'}, not saved yet)</span></h2>`+
-   (SC.draft.length?table([{h:'#',f:r=>SC.draft.indexOf(r)+1},{h:'Order',f:r=>esc(r.order_code)},{h:'Customer',f:r=>esc(r.customer)},{h:'Items',f:r=>esc(r.items||'')},{h:'Tracking ID',f:r=>esc(r.barcode)},{h:'',f:r=>`<button class="b o s" onclick="dropDraft('${r.order_code}')">✕</button>`}],SC.draft)+
-   `<div class="bar" style="margin-top:10px"><button class="b g" onclick="saveDraft()">Save all ${SC.draft.length}</button><button class="b o" onclick="clearDraft()">Discard draft</button></div>`:'<p class="mut">No scans yet.</p>');
-}
-function dropDraft(c){SC.draft=SC.draft.filter(d=>d.order_code!==c);localStorage.setItem('scan_draft',JSON.stringify(SC.draft));renderScan()}
-function clearDraft(){if(!confirm('Discard all '+SC.draft.length+' drafted scans?'))return;SC.draft=[];SC.pending=null;localStorage.removeItem('scan_draft');renderScan()}
-async function saveDraft(){
-  if(!SC.draft.length)return;
-  if(!confirm('Save '+SC.draft.length+' order ↔ tracking ID pairs? Orders will be marked dispatched.'))return;
-  let ok=false;
-  await act(async()=>{await api('scan/bulk','POST',{pairs:SC.draft.map(d=>({order_code:d.order_code,barcode:d.barcode}))});ok=true;toast(SC.draft.length+' parcels saved and marked dispatched')});
-  if(ok){SC.draft=[];SC.pending=null;localStorage.removeItem('scan_draft');route()}
-}
-async function moveBack(){
-  const ids=[...document.querySelectorAll('.qb:checked')].map(x=>+x.value);if(!ids.length){toast('Tick the orders to move back',true);return}
-  await act(async()=>{const r=await api('orders/move-dispatch','POST',{order_ids:ids,to:'new'});toast(r.moved+' order(s) moved back to new');route()});
-}
-let MV=[];
-async function moveForm(){
   await loadRef();
-  modal(`<h2>Move orders to dispatch</h2>
-  <p class="mut">Shows orders that are still new. Filter, tick the ones to send, then move them into the dispatch queue where they are scanned.</p>
-  <div class="row"><div><label>Search</label><input id="mv_q" placeholder="order, name, mobile" oninput="loadMove()"></div>
-   <div><label>From</label><input id="mv_f" type="date" onchange="loadMove()"></div><div><label>To</label><input id="mv_t" type="date" onchange="loadMove()"></div>
-   <div><label>Payment</label><select id="mv_p" onchange="loadMove()"><option value="">All</option><option>COD</option><option value="PREPAID">Prepaid</option></select></div>
-   <div><label>Parcel type</label><select id="mv_s" onchange="loadMove()"><option value="">All</option>${SERVICES.map(s=>`<option value="${s.service_id}">${esc(s.name)}</option>`).join('')}</select></div>
-   <div><label>Product</label><select id="mv_r" onchange="loadMove()"><option value="">All</option>${PRODUCTS.filter(p=>p.is_active).map(p=>`<option value="${p.product_id}">${esc(p.name)}</option>`).join('')}</select></div></div>
-  <div id="mv_b" style="margin-top:10px"></div>`);
-  document.querySelector('.modal>div').style.maxWidth='1150px';
-  loadMove();
+  v.innerHTML=head('Packing & dispatch')+`<div class="card"><h2>Dispatch queue</h2>
+  <p class="mut">Orders you add from Sales appear here. Select orders to print their 4×6 labels, or print everything shown. After printing, you confirm and they move to “label printed”.</p>`+
+  fbar('dq',[{k:'q',label:'Search',ph:'order, name, mobile',w:'220px'},{k:'from',label:'From',type:'date'},{k:'to',label:'To',type:'date'},
+   {k:'status',label:'Status',type:'select',opts:[['','In dispatch + label printed'],['in_dispatch','In dispatch (not printed)'],['label_printed','Label printed']]},
+   {k:'payment',label:'Payment',type:'select',opts:[['','All'],['COD','COD'],['PREPAID','Prepaid']]}],loadDispatch,true)+
+  `<div id="dq_bar"></div><div id="dq"></div></div>
+  <details class="card" style="margin-top:14px"><summary style="cursor:pointer;font-weight:600">Scanning, batches and batch labels (previous tools)</summary><div id="dlegacy" style="margin-top:12px"></div></details>`;
+  loadDispatch();
+  await dispatchLegacy(document.getElementById('dlegacy'));
+};
+async function loadDispatch(){
+  const f=fvals('dq'),q=fqs('dq');
+  const data=await api('orders?limit=2000&'+(f.status?'':'statuses=in_dispatch,label_printed&')+q);
+  const have=new Set(data.map(r=>r.order_id));[...SEL.dq].forEach(i=>have.has(i)||SEL.dq.delete(i));
+  const np=data.filter(r=>r.status==='in_dispatch').length;
+  fsum('dq',`${data.length} orders · ${np} waiting for label · ${data.length-np} label printed · ${data.reduce((a,r)=>a+(r.qty||0),0)} items · ${inr(data.reduce((a,r)=>a+(r.amount||0),0))}`);
+  window._dqData=data;
+  listTable('dq',[
+   {h:'Order ID',f:r=>`<a href="#" onclick="orderDetail(${r.order_id});return false">${esc(r.order_code)}</a>`,s:r=>r.order_code,x:r=>r.order_code},
+   {h:'Date',f:r=>fmt(r.ordered_at),s:r=>r.ordered_at},
+   {h:'Customer',f:r=>esc(r.customer)+'<br><span class="mut">'+esc(r.mobile)+'</span>',s:r=>r.customer},
+   {h:'Items',f:r=>esc(r.items)},{h:'Qty',n:1,f:r=>r.qty||0,s:r=>r.qty||0},
+   {h:'Amount',n:1,f:r=>inr(r.amount),s:r=>r.amount},{h:'Pay',f:r=>esc(r.payment_method),s:r=>r.payment_method},
+   {h:'Status',f:r=>tag(r.status),s:r=>r.status}],data,null,'dispatch_queue',{set:SEL.dq,key:r=>r.order_id,after:dispatchBar});
+  dispatchBar();
 }
-async function loadMove(){
-  const p=new URLSearchParams({status:'new',limit:'1000'});
-  [['q','mv_q'],['from','mv_f'],['to','mv_t'],['payment','mv_p'],['service_id','mv_s'],['product_id','mv_r']].forEach(([k,id])=>{const x=val(id);if(x)p.set(k,x)});
-  try{MV=await api('orders?'+p)}catch(e){toast(e.message,true);return}
-  const el=document.getElementById('mv_b');if(!el)return;
-  el.innerHTML=`<div class="bar"><label style="display:flex;gap:6px;align-items:center"><input id="mv_all" type="checkbox" style="width:auto" onchange="document.querySelectorAll('.mvb').forEach(c=>c.checked=this.checked);mvCount()"> Select all ${MV.length} shown</label><span id="mv_n" class="mut"></span><button class="b g" onclick="doMove()">Move selected to dispatch</button></div>
-  <div class="tw" style="max-height:48vh;overflow:auto">${table([{h:'',f:r=>`<input type="checkbox" class="mvb" value="${r.order_id}" style="width:auto" onchange="mvCount()">`},{h:'Order',f:r=>esc(r.order_code)},{h:'Date',f:r=>fmt(r.ordered_at)},{h:'Customer',f:r=>esc(r.customer)},{h:'Mobile',f:r=>esc(r.mobile)},{h:'Items',f:r=>esc(r.items||'')},{h:'Pay',f:r=>esc(r.payment_method)},{h:'Parcel',f:r=>esc(r.service||'')},{h:'Amount',n:1,f:r=>inr(r.amount)}],MV)}</div>`;
-  mvCount();
+function dispatchBar(){
+  const h=document.getElementById('dq_bar');if(!h)return;
+  const n=SEL.dq.size,all=(window._dqData||[]).length;
+  h.innerHTML=`<div class="selbar">${n?`<b>${n} selected</b><button class="b s" onclick="printQueue([...SEL.dq])">Print labels (selected)</button><button class="b o s" onclick="removeFromDispatch()">Remove from dispatch</button><button class="b o s" onclick="SEL.dq.clear();loadDispatch()">Clear selection</button>`:'<span class="mut">Tick orders to print selected, or</span>'}
+   <span style="margin-left:auto"></span><button class="b g s" ${all?'':'disabled'} onclick="printQueue((window._dqData||[]).map(r=>r.order_id))">Print all labels (${all})</button></div>`;
 }
-function mvCount(){const n=document.querySelectorAll('.mvb:checked').length,e=document.getElementById('mv_n');if(e)e.textContent=n+' selected'}
-async function doMove(){
-  const ids=[...document.querySelectorAll('.mvb:checked')].map(x=>+x.value);if(!ids.length){toast('Tick at least one order',true);return}
-  await act(async()=>{const r=await api('orders/move-dispatch','POST',{order_ids:ids});closeModal();toast(r.moved+' order(s) moved to the dispatch queue'+(r.skipped?', '+r.skipped+' skipped':''));route()});
+async function removeFromDispatch(){
+  if(!confirm('Send '+SEL.dq.size+' order(s) back to Sales as new orders?'))return;
+  await act(async()=>{const r=await api('orders/bulk-status','POST',{order_ids:[...SEL.dq],status:'new'});SEL.dq.clear();toast(r.moved+' removed from dispatch'+(r.skipped?` · ${r.skipped} skipped (already have a tracking ID)`:''));loadDispatch()});
 }
+function printQueue(ids){openLabels(ids,true)}
+async function openLabels(ids,markAfter){
+  if(!ids.length){toast('No orders to print',true);return}
+  if(ids.length>500){toast('Print at most 500 labels at a time: select fewer orders',true);return}
+  const w=window.open('','_blank');
+  if(!w){toast('Allow pop-ups for this page to open the labels',true);return}
+  w.document.write('<p style="font-family:Arial;padding:20px">Preparing labels…</p>');
+  try{
+    const d=await api('labels?order_ids='+ids.join(','));
+    if(!d.orders.length){w.close();toast('No orders found',true);return}
+    const base=location.origin,pid=d.orders.map(o=>o.order_id);
+    w.document.open();
+    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>BUYTOPIA labels</title><style>${LABEL_CSS}</style></head><body>
+     <div class="bar"><button onclick="print()">Print / Save as PDF</button>${markAfter?`<button onclick="opener.markPrinted(${JSON.stringify(pid)},window)" style="background:#fff">Mark as label printed</button>`:''}<span>${d.orders.length} label(s), 4×6 in. In the print window set Margins: None and Scale: 100%.${markAfter?' After printing you will be asked to confirm.':''}</span></div>
+     ${d.orders.map(o=>labelHTML(o,d.company,base)).join('')}</body></html>`);
+    w.document.close();
+    if(markAfter)w.addEventListener('afterprint',()=>setTimeout(()=>{if(!w.closed&&w.confirm('Did the '+pid.length+' label(s) print correctly?\n\nOK = mark them as "label printed"\nCancel = leave them as they are'))markPrinted(pid,w)},300));
+  }catch(e){w.close();toast(e.message,true)}
+}
+async function markPrinted(ids,w){
+  try{
+    const r=await api('orders/bulk-status','POST',{order_ids:ids,status:'label_printed'});
+    toast(r.moved+' order(s) marked as label printed');
+    if(w&&!w.closed)w.close();
+    SEL.dq.clear();if(document.getElementById('dq'))loadDispatch();
+  }catch(e){toast(e.message,true)}
+}
+async function dispatchLegacy(v){
+  const [b,s]=await Promise.all([api('batches'),api('scans')]);
+  const active=b.find(x=>x.is_active);
+  v.innerHTML=`<p><a class="b" href="/api/export/courier${active?'?batch_id='+active.batch_id:''}">Download courier CSV${active?' (batch '+esc(active.name)+')':''}</a></p>
+  <div class="split">
+   <div class="card"><h2>Scan: order ID, then tracking ID</h2>
+    <p class="mut">Scan the barcode on the bill (order ID) first. The order shows up so you can check it, then scan the post office tracking ID stuck on the parcel. It saves by itself and is ready for the next parcel.</p>
+    <div class="row"><div><label>1. Order ID (bill barcode)</label><input id="s_o" placeholder="scan or type, press Enter" autocomplete="off" autofocus onkeydown="if(event.key==='Enter'){event.preventDefault();scanOrder()}"></div>
+    <div><label>2. Tracking ID</label><input id="s_b" placeholder="EL123456789IN" autocomplete="off" disabled onkeydown="if(event.key==='Enter'){event.preventDefault();doScan()}"></div></div>
+    <div id="s_info" class="mut" style="margin:8px 0;min-height:22px"></div>
+    <div class="bar"><button class="b g" onclick="doScan()">Save pair</button><button class="b o" onclick="resetScan()">Clear</button></div>
+    <h2 style="margin-top:18px">Recent scans</h2>${table([{h:'Order',f:r=>esc(r.order_code||'')},{h:'Tracking ID',f:r=>esc(r.tracking_barcode)},{h:'When',f:r=>fmt(r.scanned_at)}],s.slice(0,12))}</div>
+   <div class="card"><h2>Bills / labels (4×6 in)</h2>
+    <div class="row"><div><label>Batch</label><select id="lb_b">${b.slice(0,40).map(x=>`<option value="${x.batch_id}" ${x.is_active?'selected':''}>${esc(x.name)} (${x.orders} orders)</option>`).join('')}</select></div></div>
+    <label style="display:flex;gap:6px;align-items:center;margin:8px 0"><input id="lb_u" type="checkbox" checked style="width:auto"> Only orders without a tracking ID yet</label>
+    <div class="bar"><button class="b g" onclick="printLabels()">Open bills to print / save as PDF</button></div>
+    <p class="mut">Opens one 4×6 label per order. In the print window choose your label printer, or "Save as PDF" for one merged file.</p>
+    <h2 style="margin-top:18px">Dispatch batches</h2>
+    <div class="bar"><input id="bn" placeholder="New batch name"><button class="b" onclick="newBatch()">Create &amp; activate</button></div>
+    ${table([{h:'Batch',f:r=>esc(r.name)},{h:'Date',f:r=>esc(r.batch_date||'')},{h:'Orders',n:1,f:r=>r.orders},{h:'',f:r=>r.is_active?'<span class="tag done">Active</span>':`<button class="b o s" onclick="activateBatch(${r.batch_id})">Make active</button>`}],b.slice(0,15))}
+    <p class="mut">New orders join the active batch automatically.</p></div>
+  </div>`;
+};
+let SCAN_ORDER=null;
+function resetScan(){SCAN_ORDER=null;const o=document.getElementById('s_o'),t=document.getElementById('s_b');if(!o)return;o.value='';t.value='';t.disabled=true;o.disabled=false;document.getElementById('s_info').innerHTML='';o.focus()}
+async function scanOrder(){
+  const code=val('s_o').trim().toUpperCase();if(!code)return;
+  await act(async()=>{
+    const hits=await api('orders?limit=20&q='+encodeURIComponent(code));
+    const o=hits.find(x=>x.order_code.toUpperCase()===code);
+    if(!o)throw new Error('No order with ID '+code);
+    const d=await api('orders/'+o.order_id);
+    if(d.shipments.length)throw new Error('Order '+code+' already has tracking ID '+d.shipments[0].barcode);
+    if(['cancelled','returned','delivered'].includes(d.status))throw new Error('Order '+code+' is '+d.status);
+    SCAN_ORDER=code;
+    document.getElementById('s_info').innerHTML='<b>'+esc(d.customer)+'</b> · '+d.lines.map(l=>esc(l.product)+' ×'+l.qty).join(', ')+' · '+esc(d.payment_method);
+    document.getElementById('s_o').disabled=true;const t=document.getElementById('s_b');t.disabled=false;t.focus();
+  });
+  if(!SCAN_ORDER){const o=document.getElementById('s_o');o.value='';o.focus()}
+}
+async function doScan(){
+  if(!SCAN_ORDER){await scanOrder();return}
+  const bc=val('s_b').trim().toUpperCase();if(!bc)return;
+  let ok=false;
+  await act(async()=>{await api('scan','POST',{barcode:bc,order_code:SCAN_ORDER});ok=true;toast(SCAN_ORDER+' ↔ '+bc+' saved')});
+  if(ok){SCAN_ORDER=null;route();setTimeout(()=>{const o=document.getElementById('s_o');if(o)o.focus()},500)}else{const t=document.getElementById('s_b');t.value='';t.focus()}
+}
+async function newBatch(){await act(async()=>{await api('batches','POST',{name:val('bn'),activate:true});toast('Batch created');route()})}
+async function activateBatch(id){await act(async()=>{await api(`batches/${id}/activate`,'POST',{});route()})}
 
 /* ---------- Tracking ---------- */
 VIEWS.tracking=async v=>{
