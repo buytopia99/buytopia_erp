@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""End-to-end API test. Run against a SCRATCH server only (it writes data):
+
+    cp data/erp.db /tmp/scratch.db
+    ERP_DB=/tmp/scratch.db PORT=8780 python3 app/server.py &
+    python3 tests/test_api.py http://127.0.0.1:8780
+"""
+import json
+import sys
+import urllib.error
+import urllib.request
+
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8780"
+passed, failed = 0, []
+
+
+def call(method, path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(BASE + "/api/" + path, data=data, method=method, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            raw = r.read()
+            try:
+                return r.status, json.loads(raw)
+            except ValueError:
+                return r.status, raw.decode()
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+def check(name, cond, detail=""):
+    global passed
+    if cond:
+        passed += 1
+    else:
+        failed.append(f"{name} {detail}")
+        print("FAIL:", name, detail)
+
+
+def stock(pid):
+    return next(p["stock"] for p in call("GET", "products")[1] if p["product_id"] == pid)
+
+
+def balance():
+    return call("GET", "accounts")[1][0]["balance"]
+
+
+# ---------- read endpoints ----------
+for path in ["dashboard", "products", "orders?limit=5", "customers", "purchases", "batches", "shipments?limit=5", "categories", "accounts",
+             "loans", "returns", "scans", "services", "company", "vendors", "transactions?limit=5", "reports/daily", "reports/monthly",
+             "reports/cashflow", "reports/stock-value", "reports/pending", "sync-status", "payment-methods"]:
+    s, d = call("GET", path)
+    check("GET " + path, s == 200, str(d)[:100])
+
+# ---------- order lifecycle ----------
+s0, bal0 = stock(5), balance()
+s, o = call("POST", "orders", {"customer_name": "Test Buyer", "mobile": "09123456780", "payment_method": "COD", "service_id": 2,
+                               "address": {"line1": "1 Road", "city": "Town", "state": "KERALA", "pincode": "679322"},
+                               "items": [{"product_id": 5, "qty": 2, "amount": 480}]})
+check("create order", s == 200 and o.get("order_code", "").startswith("ORD-"), str(o))
+oid = o["order_id"]
+check("stock reduced by 2", stock(5) == s0 - 2, f"{stock(5)} vs {s0 - 2}")
+s, d = call("GET", f"orders/{oid}")
+check("order detail", d["lines"][0]["amount"] == 480 and d["lines"][0]["cost"] == 209.0 and d["status"] == "new", str(d)[:200])
+s, o2 = call("POST", "orders", {"customer_name": "Test Buyer", "mobile": "9123456780", "payment_method": "PREPAID", "items": [{"product_id": 5, "qty": 1}]})
+s, cs = call("GET", "customers?q=9123456780")
+check("same mobile reuses customer (0-prefix normalised)", len(cs) == 1 and cs[0]["orders"] == 2, str(cs))
+check("order needs items", call("POST", "orders", {"customer_name": "x", "mobile": "9000000000", "payment_method": "COD", "items": []})[0] == 400)
+check("order needs mobile", call("POST", "orders", {"customer_name": "x", "payment_method": "COD", "items": [{"product_id": 5, "qty": 1}]})[0] == 400)
+check("bad payment rejected", call("POST", "orders", {"customer_name": "x", "mobile": "9000000000", "payment_method": "CASH", "items": [{"product_id": 5, "qty": 1}]})[0] == 400)
+check("status change", call("PATCH", f"orders/{oid}", {"status": "packed"})[0] == 200)
+check("invalid status rejected", call("PATCH", f"orders/{oid}", {"status": "lost"})[0] == 400)
+s, d = call("POST", f"orders/{oid}/return", {"product_id": 5, "qty": 1, "return_amount": 240, "return_cost": 40})
+check("return recorded", s == 200)
+check("return adds stock back", stock(5) == s0 - 2 + 1 - 1 + 0 or stock(5) == s0 - 3 + 1, f"{stock(5)}")
+check("order marked returned", call("GET", f"orders/{oid}")[1]["status"] == "returned")
+before = stock(5)
+check("cancel", call("PATCH", f"orders/{o2['order_id']}", {"status": "cancelled"})[0] == 200)
+check("cancel restores stock", stock(5) == before + 1, f"{stock(5)} vs {before + 1}")
+
+# ---------- filters ----------
+for q, label in [("orders?payment=PREPAID", "payment"), ("orders?status=returned", "status"), ("orders?product_id=5&from=2026-12-01", "product+date"),
+                 ("orders?min_amount=400&max_amount=500", "amount"), ("orders?has_tracking=0", "tracking"), ("orders?q=Test%20Buyer", "search"),
+                 ("customers?min_orders=2", "cust orders"), ("customers?city=Town", "cust city"), ("returns?linked=1", "returns linked"),
+                 ("purchases?vendor_id=1", "purchase vendor"), ("shipments?status=Delivered&service_id=2", "ship"),
+                 ("transactions?direction=in&status=pending", "txn")]:
+    s, d = call("GET", q)
+    check("filter " + label, s == 200 and isinstance(d, list), str(d)[:100])
+s, d = call("GET", "orders?payment=PREPAID")
+check("payment filter correct", all(r["payment_method"] == "PREPAID" for r in d) and len(d) > 50)
+s, d = call("GET", "orders?min_amount=400&max_amount=500")
+check("amount filter correct", all(400 <= r["amount"] <= 500 for r in d))
+
+# ---------- purchase, stock, ledger ----------
+b1, s1 = balance(), stock(1)
+s, p = call("POST", "purchases", {"vendor_name": "owlstone", "items": [{"product_id": 1, "qty": 10, "unit_cost": 900}]})
+check("purchase", s == 200 and p["total"] == 9000, str(p))
+check("purchase adds stock", stock(1) == s1 + 10)
+check("purchase pays from account", abs(balance() - (b1 - 9000)) < 0.01)
+check("vendor reused (case-insensitive)", len([v for v in call("GET", "vendors")[1] if v["name"].lower() == "owlstone"]) == 1)
+
+# ---------- ledger ----------
+b2 = balance()
+check("txn out", call("POST", "transactions", {"direction": "out", "amount": 100, "description": "t"})[0] == 200 and abs(balance() - (b2 - 100)) < 0.01)
+s, t = call("POST", "transactions", {"direction": "in", "amount": 50, "status": "pending"})
+check("pending txn does not change balance", abs(balance() - (b2 - 100)) < 0.01)
+call("PATCH", f"transactions/{t['txn_id']}", {"status": "done"})
+check("mark done changes balance", abs(balance() - (b2 - 50)) < 0.01)
+check("negative amount rejected", call("POST", "transactions", {"direction": "out", "amount": -5})[0] == 400)
+check("bad direction rejected", call("POST", "transactions", {"direction": "sideways", "amount": 5})[0] == 400)
+
+# ---------- loans ----------
+b3 = balance()
+s, l = call("POST", "loans", {"party_name": "QA Friend", "direction": "borrowed", "amount": 1000})
+check("loan created", s == 200 and abs(balance() - (b3 + 1000)) < 0.01)
+call("POST", f"loans/{l['loan_id']}/repay", {"amount": 400})
+ln = next(x for x in call("GET", "loans")[1] if x["loan_id"] == l["loan_id"])
+check("loan partial repay", ln["disbursed"] == 1000 and ln["repaid"] == 400 and ln["status"] == "open", str(ln))
+call("POST", f"loans/{l['loan_id']}/repay", {"amount": 600})
+ln = next(x for x in call("GET", "loans")[1] if x["loan_id"] == l["loan_id"])
+check("loan closes at zero", ln["status"] == "closed")
+check("loan balance back", abs(balance() - b3) < 0.01)
+s, l2 = call("POST", "loans", {"party_name": "QA Friend", "direction": "borrowed", "amount": 50})
+check("second loan to same party reuses loan", l2["loan_id"] == l["loan_id"])
+check("loan entries (1000 in, 400+600 repaid, 50 more)", len(call("GET", f"loans/{l['loan_id']}/entries")[1]) == 4)
+
+# ---------- batches, scans, tracking ----------
+s, b = call("POST", "batches", {"name": "QA batch", "activate": True})
+check("batch active", s == 200 and b["is_active"] == 1)
+check("only one active batch", len([x for x in call("GET", "batches")[1] if x["is_active"]]) == 1)
+s, o3 = call("POST", "orders", {"customer_name": "Scan Test", "mobile": "9222222222", "payment_method": "COD", "service_id": 1, "items": [{"product_id": 3, "qty": 1}]})
+check("order joins active batch", call("GET", f"orders/{o3['order_id']}")[1]["batch"] == "QA batch")
+check("scan ok", call("POST", "scan", {"barcode": "el111222333in", "order_code": o3["order_code"]})[0] == 200)
+check("scan duplicate rejected", call("POST", "scan", {"barcode": "EL111222333IN"})[0] == 400)
+check("scan bad format rejected", call("POST", "scan", {"barcode": "12345"})[0] == 400)
+check("scan unknown order rejected", call("POST", "scan", {"barcode": "EL999888777IN", "order_code": "NOPE"})[0] == 404)
+s, d = call("GET", "export/courier?batch_id=" + str(b["batch_id"]))
+check("courier export", s == 200 and isinstance(d, str) and "EL111222333IN" in d)
+check("scan marks dispatched", call("GET", f"orders/{o3['order_id']}")[1]["status"] == "dispatched")
+csv = "Article Number,Status,Last Event\nEL111222333IN,Delivered,Item Delivered at Test SO on 20/12/2026 10:00:00\n"
+s, r = call("POST", "tracking/import", {"csv": csv})
+check("tracking import", s == 200 and r["processed"] == 1 and r["new_events"] == 1, str(r))
+check("delivered updates order", call("GET", f"orders/{o3['order_id']}")[1]["status"] == "delivered")
+check("tracking import bad csv", call("POST", "tracking/import", {"csv": "a,b\n1,2"})[0] == 400)
+
+# ---------- bulk / paste / import ----------
+s, r = call("POST", "orders/bulk", {"orders": [
+    {"customer_name": "B1", "mobile": "9333333331", "payment_method": "COD", "items": [{"product_id": 7, "qty": 1}]},
+    {"customer_name": "B2", "mobile": "9333333332", "payment_method": "COD", "items": [{"product_id": 7, "qty": 1}]}]})
+check("bulk orders", s == 200 and len(r["created"]) == 2)
+n0 = len(call("GET", "customers?q=9333333339")[1])
+s, r = call("POST", "orders/bulk", {"orders": [
+    {"customer_name": "OK", "mobile": "9333333339", "payment_method": "COD", "items": [{"product_id": 7, "qty": 1}]},
+    {"customer_name": "NoMobile", "payment_method": "COD", "items": [{"product_id": 7, "qty": 1}]}]})
+check("bulk is all-or-nothing", s == 400 and len(call("GET", "customers?q=9333333339")[1]) == n0)
+s, r = call("POST", "orders/check", {"rows": [{"name": "Imp", "mobile": "98 95 123 456", "pincode": "679322", "product": "grains container", "qty": "2",
+                                               "payment_method": "prepaid", "service": "Speed Post"},
+                                              {"name": "", "mobile": "123", "product": "Nonexistent"}]})
+check("orders check", s == 200 and r["rows"][0]["mobile"] == "9895123456" and r["rows"][0]["product_id"] == 1 and r["rows"][0]["service_id"] == 2
+      and r["rows"][0]["payment_method"] == "PREPAID" and len(r["rows"][1]["flags"]) >= 3, str(r)[:300])
+s, r = call("POST", "parse-orders", {"text": "Asha Nair\nVilla 3, Test Nagar\n679322\n9444455555\nCOD 399"})
+check("parse-orders", s == 200 and r["rows"][0]["mobile"] == "9444455555" and r["rows"][0]["pincode"] == "679322", str(r)[:300])
+s, r = call("POST", "customers/bulk", {"rows": [{"name": "Imp C", "mobile": "9555555551", "pincode": "679322"}, {"name": "Imp D", "mobile": "9555555551"}]})
+check("customer bulk rejects duplicate in file", s == 400)
+s, r = call("POST", "customers/bulk", {"rows": [{"name": "Imp C", "mobile": "9555555551", "pincode": "679322"}]})
+check("customer bulk", s == 200 and r["created"] == 1)
+s, r = call("POST", "customers/bulk", {"rows": [{"name": "Imp C", "mobile": "9555555551"}]})
+check("customer bulk skips existing", s == 200 and r["skipped"] == 1 and r["created"] == 0)
+s, r = call("POST", "products/bulk", {"rows": [{"name": "QA Product", "standard_cost": "10", "selling_price": "20", "opening_qty": "5"}]})
+check("product bulk create", s == 200 and r["created"] == 1)
+check("opening stock applied", any(p["name"] == "QA Product" and p["stock"] == 5 for p in call("GET", "products")[1]))
+s, r = call("POST", "purchases/bulk", {"rows": [
+    {"date": "2026-12-20", "vendor": "QA Vendor", "product": "QA Product", "qty": "5", "unit_cost": "9", "batch": "x"},
+    {"date": "20/12/2026", "vendor": "QA Vendor", "product": "grains container", "qty": "1", "total": "900", "batch": "x"}]})
+check("purchase bulk groups lines", s == 200 and len(r["created"]) == 1 and r["rows"] == 2, str(r))
+check("purchase bulk bad date", call("POST", "purchases/bulk", {"rows": [{"date": "nope", "product": "QA Product", "qty": "1", "unit_cost": "1"}]})[0] == 400)
+
+# ---------- stock integrity ----------
+s, prods = call("GET", "products")
+s, sv = call("GET", "reports/stock-value")
+check("stock report matches products", {p["name"]: p["stock"] for p in prods} == {r["name"]: r["qty"] for r in sv})
+check("unknown route 404", call("GET", "nothing")[0] == 404)
+
+print(f"\n{passed} passed, {len(failed)} failed")
+for f in failed:
+    print(" -", f)
+sys.exit(1 if failed else 0)
