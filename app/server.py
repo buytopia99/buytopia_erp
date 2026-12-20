@@ -854,6 +854,140 @@ def report_pending(db, params, q, body):
     }
 
 
+# ====================== Paste orders (Gemini or local parser) ======================
+GEMINI = {"key": os.environ.get("GEMINI_API_KEY"), "model": None, "ctx": None}
+
+
+def gemini_call(path, payload=None):
+    import urllib.request
+    from sheetstore import SSL_CONTEXT
+    url = "https://generativelanguage.googleapis.com/v1beta/" + path
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(url, data=data, method="POST" if data else "GET",
+                                 headers={"x-goog-api-key": GEMINI["key"], "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=60, context=SSL_CONTEXT) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def gemini_model():
+    if GEMINI["model"]:
+        return GEMINI["model"]
+    models = gemini_call("models?pageSize=200").get("models", [])
+    ok = [m["name"].split("/")[-1] for m in models if "generateContent" in m.get("supportedGenerationMethods", [])]
+    flash = [m for m in ok if "flash" in m and not any(x in m for x in ("lite", "image", "tts", "live", "audio", "thinking", "exp", "preview"))]
+    flash.sort(key=lambda m: [int(x) if x.isdigit() else 0 for x in re.findall(r"\d+", m)], reverse=True)
+    GEMINI["model"] = (flash or ok or [None])[0]
+    if not GEMINI["model"]:
+        raise ApiError("no Gemini model available for this key", 502)
+    return GEMINI["model"]
+
+
+PARSE_SCHEMA = {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
+    "name": {"type": "STRING"}, "address": {"type": "STRING"}, "pincode": {"type": "STRING"}, "mobile": {"type": "STRING"},
+    "payment_method": {"type": "STRING", "enum": ["COD", "PREPAID"]}, "amount": {"type": "NUMBER", "nullable": True},
+    "product_id": {"type": "INTEGER", "nullable": True}, "qty": {"type": "INTEGER", "nullable": True}},
+    "required": ["name", "mobile", "payment_method"]}}
+
+
+def parse_with_gemini(text, products):
+    plist = "\n".join(f"{p['product_id']} = {p['name']}" for p in products)
+    prompt = ("Extract one record per customer from the order messages below (they may be copied from WhatsApp; ignore timestamps, "
+              "sender names and chat noise; a customer is usually separated by a blank line but may not be).\n"
+              "Fields: name; address (house, street, area, post office, district - everything except name, PIN, mobile, payment); "
+              "pincode (6 digits, as text); mobile (10-digit Indian mobile, digits only, no +91 or 0); "
+              "payment_method: COD or PREPAID (default COD unless the message says prepaid/paid/gpay/paid already); "
+              "amount: the COD amount in rupees if stated, else null; "
+              "product_id: only if the message clearly names one of the products listed below, else null; qty: quantity if stated, else null.\n"
+              "Never invent values. If a field is missing use an empty string (or null for numbers).\n\nProducts:\n" + plist +
+              "\n\nMessages:\n" + text)
+    out = gemini_call(f"models/{gemini_model()}:generateContent", {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0, "responseMimeType": "application/json", "responseSchema": PARSE_SCHEMA}})
+    raw = out["candidates"][0]["content"]["parts"][0]["text"]
+    return json.loads(raw)
+
+
+def parse_locally(text):
+    blocks = [b for b in re.split(r"\n\s*\n", text.replace("\r", "")) if b.strip()]
+    res = []
+    for b in blocks:
+        lines = [re.sub(r"^\[[^\]]*\]\s*[^:]{0,40}:\s*", "", l.strip()) for l in b.split("\n") if l.strip()]
+        lines = [l for l in lines if l]
+        squash = lambda t: re.sub(r"(?<=\d)[\s-](?=\d)", "", t)
+        joined = " ".join(squash(l) for l in lines)
+        mob = re.findall(r"(?<!\d)(?:\+?91|0)?([6-9]\d{9})(?!\d)", joined)
+        pin = re.findall(r"(?<!\d)(\d{6})(?!\d)", joined)
+        amt = re.search(r"(?:cod|rs\.?|₹|amount)\D{0,4}(\d{2,6})", joined, re.I)
+        prepaid = bool(re.search(r"prepaid|paid|gpay|upi", joined, re.I)) and not re.search(r"\bcod\b", joined, re.I)
+        body = [l for l in lines if not (mob and mob[0] in squash(l)) and not re.fullmatch(r"(?i)\s*(cod.*|prepaid.*)", l)
+                and not re.fullmatch(r"\D*\d{6}\D*", l)]
+        res.append({"name": body[0] if body else "", "address": ", ".join(body[1:]), "pincode": pin[0] if pin else "",
+                    "mobile": mob[0] if mob else "", "payment_method": "PREPAID" if prepaid else "COD",
+                    "amount": float(amt.group(1)) if amt and not prepaid else None, "product_id": None, "qty": None})
+    return res
+
+
+@route("POST", "/api/parse-orders")
+def parse_orders(db, params, q, body):
+    need(body, "text")
+    text = body["text"][:20000]
+    products = rows(db, "SELECT product_id, name FROM product WHERE is_active=1")
+    engine, note = "local", None
+    parsed = None
+    if GEMINI["key"]:
+        try:
+            parsed = parse_with_gemini(text, products)
+            engine = "gemini"
+        except Exception as e:
+            note = "Gemini failed (" + str(e)[:120] + "); used the basic parser instead"
+            sys.stderr.write("GEMINI ERROR %r\n" % (e,))
+    else:
+        note = "No Gemini key set; used the basic parser. Add gemini_api_key to data/config.json for smarter parsing."
+    if parsed is None:
+        parsed = parse_locally(text)
+    out = []
+    valid_products = {p["product_id"] for p in products}
+    for r in parsed:
+        mobile = re.sub(r"\D", "", str(r.get("mobile") or ""))[-10:]
+        pin = re.sub(r"\D", "", str(r.get("pincode") or ""))[:6]
+        pay = "PREPAID" if str(r.get("payment_method", "")).upper().startswith("PRE") else "COD"
+        amt = r.get("amount")
+        amt = to_num(amt, None) if amt not in (None, "") else None
+        pid = r.get("product_id") if r.get("product_id") in valid_products else None
+        flags = []
+        if not str(r.get("name") or "").strip():
+            flags.append("name missing")
+        if not re.fullmatch(r"[6-9]\d{9}", mobile):
+            flags.append("mobile invalid")
+        if len(pin) != 6:
+            flags.append("PIN missing")
+        existing = one(db, "SELECT customer_id, name FROM customer WHERE mobile=?", (mobile,)) if mobile else None
+        recent = one(db, """SELECT o.order_code FROM sales_order o JOIN customer c ON c.customer_id=o.customer_id
+                            WHERE c.mobile=? AND o.status IN ('new','packed','dispatched') ORDER BY o.ordered_at DESC LIMIT 1""", (mobile,)) if mobile else None
+        if recent:
+            flags.append("open order " + recent["order_code"])
+        out.append({"name": str(r.get("name") or "").strip(), "address": str(r.get("address") or "").strip(), "pincode": pin, "mobile": mobile,
+                    "payment_method": pay, "amount": amt, "product_id": pid, "qty": int(to_num(r.get("qty"), 0)) or None,
+                    "flags": flags, "existing_customer": bool(existing)})
+    return {"engine": engine, "note": note, "rows": out}
+
+
+@route("POST", "/api/orders/bulk")
+def orders_bulk(db, params, q, body):
+    items = body.get("orders") or []
+    if not items:
+        raise ApiError("no orders to save")
+    if len(items) > 300:
+        raise ApiError("save at most 300 orders at a time")
+    created = []
+    for i, o in enumerate(items, start=1):
+        try:
+            created.append(order_create(db, {}, {}, o))
+        except ApiError as e:
+            raise ApiError(f"row {i}: {e}")
+    return {"created": created}
+
+
 # ====================== Settings ======================
 @route("GET", "/api/company")
 def company_get(db, params, q, body):
@@ -982,6 +1116,8 @@ def main():
     if os.path.exists(CONFIG_PATH) and not os.environ.get("ERP_DB"):
         with open(CONFIG_PATH, encoding="utf-8") as fh:
             cfg = json.load(fh)
+        GEMINI["key"] = cfg.get("gemini_api_key") or GEMINI["key"]
+        GEMINI["model"] = cfg.get("gemini_model")
         STORE = SheetStore(cfg["gateway_url"], cfg["token"], SCHEMA_PATH, os.path.join(ROOT, "data", "cache.db"))
         print("Loading database from the Google Sheet ...")
         STORE.load()
