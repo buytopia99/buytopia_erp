@@ -78,6 +78,7 @@ async function api(path,method='GET',body){
   const r=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
   const d=await r.json().catch(()=>({}));
   if(!r.ok)throw new Error(d.error||'Request failed');
+  if(r.headers.get('X-Sheet-Sync')==='pending')toast('Saved here, but the Google Sheet could not be updated yet. It will retry on the next change.',true);
   return d;
 }
 function toast(msg,err){const t=document.createElement('div');t.className='toast'+(err?' err':'');t.textContent=msg;document.body.appendChild(t);setTimeout(()=>t.remove(),3200)}

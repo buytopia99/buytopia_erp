@@ -12,12 +12,19 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 from datetime import datetime, date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
+from sheetstore import SheetStore, SharedConn
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.environ.get("ERP_DB", os.path.join(ROOT, "data", "erp.db"))
+CONFIG_PATH = os.environ.get("ERP_CONFIG", os.path.join(ROOT, "data", "config.json"))
+SCHEMA_PATH = os.path.join(ROOT, "schema", "erp_schema.sql")
+STORE = None  # set to a SheetStore when running with the Google Sheet as the database
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 ROUTES = []
 
@@ -41,6 +48,8 @@ def route(method, pattern):
 
 
 def connect():
+    if STORE is not None:
+        return SharedConn(STORE.conn)
     db = sqlite3.connect(DB_PATH)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys = ON")
@@ -765,9 +774,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
-    def send_json(self, status, payload):
+    def send_json(self, status, payload, headers=None):
         data = json.dumps(payload, default=str).encode("utf-8")
         self.send_response(status)
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -786,10 +797,15 @@ class Handler(BaseHTTPRequestHandler):
         for m, pattern, fn in ROUTES:
             match = pattern.match(parsed.path)
             if m == method and match:
+                lock = STORE.lock if STORE is not None else threading.RLock()
+                lock.acquire()
                 db = connect()
+                synced = True
                 try:
                     result = fn(db, match.groupdict(), query, body)
                     db.commit()
+                    if STORE is not None and method != "GET":
+                        synced = STORE.sync()
                 except ApiError as e:
                     db.rollback()
                     return self.send_json(e.status, {"error": str(e)})
@@ -802,6 +818,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(500, {"error": "server error: " + str(e)})
                 finally:
                     db.close()
+                    lock.release()
                 if isinstance(result, Raw):
                     self.send_response(200)
                     self.send_header("Content-Type", result.content_type)
@@ -811,7 +828,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.end_headers()
                     self.wfile.write(result.body)
                     return
-                return self.send_json(200, result)
+                return self.send_json(200, result, {"X-Sheet-Sync": "ok" if synced else "pending"})
         self.send_json(404, {"error": "not found"})
 
     def serve_static(self):
@@ -844,12 +861,32 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_api("PATCH")
 
 
+@route("GET", "/api/sync-status")
+def sync_status(db, params, q, body):
+    if STORE is None:
+        return {"mode": "file", "pending": False}
+    return {"mode": "sheet", "pending": STORE.pending, "error": STORE.last_error}
+
+
+@route("POST", "/api/sync-retry")
+def sync_retry(db, params, q, body):
+    return {"ok": STORE.sync() if STORE is not None else True}
+
+
 def main():
-    if not os.path.exists(DB_PATH):
-        sys.exit(f"Database not found at {DB_PATH}. Run: python3 scripts/import_sheet.py --download")
+    global STORE
+    if os.path.exists(CONFIG_PATH) and not os.environ.get("ERP_DB"):
+        with open(CONFIG_PATH, encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        STORE = SheetStore(cfg["gateway_url"], cfg["token"], SCHEMA_PATH, os.path.join(ROOT, "data", "cache.db"))
+        print("Loading database from the Google Sheet ...")
+        STORE.load()
+        print("Loaded.")
+    elif not os.path.exists(DB_PATH):
+        sys.exit(f"Database not found at {DB_PATH}. Create data/config.json for the Google Sheet, or run scripts/import_sheet.py")
     port = int(os.environ.get("PORT", "8000"))
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print(f"BUYTOPIA ERP running at http://127.0.0.1:{port}  (database: {DB_PATH})")
+    print(f"BUYTOPIA ERP running at http://127.0.0.1:{port}  (database: {'Google Sheet' if STORE else DB_PATH})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

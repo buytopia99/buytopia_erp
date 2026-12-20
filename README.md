@@ -3,21 +3,30 @@
 Order, stock, purchase, dispatch, tracking, finance and loan management for BUYTOPIA (India Post parcels, Kerala).
 Python standard library only — nothing to install.
 
-## Run
+## Run (Google Sheet as the database)
+
+The data lives in the Google Sheet **BUYTOPIA ERP Database** (one tab per table). The app reaches it through an
+Apps Script web app (`apps-script/Gateway.gs`) protected by a secret token.
 
 ```bash
-python3 scripts/import_sheet.py --download   # one-time: read the Google Sheet (read-only) and build data/erp.db
-python3 app/server.py                        # open http://127.0.0.1:8000
+pip install -r requirements.txt     # certifi (CA certificates for Python on macOS)
+python3 app/server.py               # open http://127.0.0.1:8000
 ```
 
-`data/` holds customer details and is git-ignored. Re-running the import **recreates** `data/erp.db` from the sheet,
-so do not re-run it after you start entering real data in the app.
+`data/config.json` (git-ignored) holds `{"gateway_url": "...", "token": "..."}`. Without it the app falls back to the
+local file `data/erp.db` (made by `scripts/import_sheet.py`).
+
+How it works: at start-up the whole sheet is loaded into memory; every change is written back to the sheet within the
+same request. If Google is unreachable the app keeps working, warns, and pushes the missed changes on the next change.
+`data/cache.db` is a local safety copy refreshed after each successful save.
 
 ## Layout
 - `schema/erp_schema.sql` — full SQLite schema (all modules) + reference seed data
 - `schema/standard-schema-plan.md` — design plan and code policy
 - `scripts/import_sheet.py` — sheet → database importer with stock reconciliation
 - `app/server.py` — JSON API + static file server
+- `app/sheetstore.py` — Google Sheet <-> in-memory database sync
+- `apps-script/Gateway.gs` — web-app gateway deployed in the Apps Script project (token placeholder in git)
 - `app/static/index.html` — web UI (navy/gold, BUYTOPIA logo)
 - `apps-script/Code.gs` — read-only Apps Script helpers for the sheet
 - `prototype/index.html` — early clickable mock-up (superseded)
