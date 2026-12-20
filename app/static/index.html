@@ -724,7 +724,9 @@ function labelHTML(o,co,base){
   const l1=o.line1||'';
   const parts=[l1,o.line2,o.line3].filter(Boolean);
   [o.city,o.state,o.pincode].forEach(x=>{if(x&&!l1.toLowerCase().includes(String(x).toLowerCase()))parts.push(x)});
-  const from=[co.address_line1,co.address_line2,co.address_line3].filter(Boolean).join(' ');
+  const fl=[co.address_line1,co.address_line2,co.address_line3].filter(Boolean),fj=fl.join(' ').toLowerCase();
+  [co.city,co.state,co.pincode].forEach(x=>{if(x&&!fj.includes(String(x).toLowerCase()))fl.push(x)});
+  const from=fl.join(' ');
   return `<div class="lb"><div class="top"><div class="th"><img src="${base}/label_logo.png"><div><div class="cod">${cod?'COD':'PREPAID'}</div>${cod?`<div class="amt">Rs. ${money(total)}</div>`:''}</div></div>
    <div class="svc">${esc(svc)}</div>${co.postal_customer_id?`<div class="cid">CUSTOMER ID - ${esc(co.postal_customer_id)}</div>`:''}
    <div class="bcw">${code39(o.order_code,260,36)||''}<div class="t">${esc(o.order_code)}</div></div></div>
