@@ -186,6 +186,16 @@ check("delete restores stock", stock(5) == sd, f"{stock(5)} vs {sd}")
 check("deleted order gone", call("GET", f"orders/{od['order_id']}")[0] == 404)
 check("barcode reusable after delete", call("POST", "scan", {"barcode": "EL777000111IN"})[0] == 200)
 
+# ---------- labels and one tracking ID per order ----------
+s, od = call("POST", "orders", {"customer_name": "Label T", "mobile": "9888888882", "payment_method": "PREPAID", "service_id": 2,
+                                "address": {"line1": "Some House, Place", "city": "Place", "pincode": "679322"}, "items": [{"product_id": 5, "qty": 2, "amount": 500}]})
+s, lb = call("GET", f"labels?order_ids={od['order_id']}")
+check("labels endpoint", s == 200 and lb["orders"][0]["order_code"] == od["order_code"] and lb["orders"][0]["lines"][0]["amount"] == 500
+      and lb["company"]["postal_customer_id"], str(lb)[:200])
+check("first tracking ok", call("POST", "scan", {"barcode": "EL999000111IN", "order_code": od["order_code"]})[0] == 200)
+check("second tracking on same order rejected", call("POST", "scan", {"barcode": "EL999000222IN", "order_code": od["order_code"]})[0] == 400)
+check("scanned order drops out of unscanned labels", all(o["order_id"] != od["order_id"] for o in call("GET", "labels?unscanned=1")[1]["orders"]))
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")

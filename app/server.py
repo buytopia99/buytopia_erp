@@ -53,6 +53,10 @@ def connect():
     db = sqlite3.connect(DB_PATH)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys = ON")
+    if "postal_customer_id" not in [c[1] for c in db.execute("PRAGMA table_info(company_profile)")]:
+        db.execute("ALTER TABLE company_profile ADD COLUMN postal_customer_id TEXT")
+        db.execute("UPDATE company_profile SET postal_customer_id='1378605615' WHERE id=1")
+        db.commit()
     return db
 
 
@@ -535,6 +539,10 @@ def scan(db, params, q, body):
             raise ApiError("order not found: " + body["order_code"], 404)
     if one(db, "SELECT 1 AS x FROM packing_scan WHERE tracking_barcode=?", (barcode,)):
         raise ApiError("this barcode was already scanned")
+    if order:
+        had = one(db, "SELECT barcode FROM shipment WHERE order_id=?", (order["order_id"],))
+        if had:
+            raise ApiError(f"order {order['order_code']} already has tracking ID {had['barcode']}")
     db.execute("INSERT INTO packing_scan (product_id, tracking_barcode, scanned_at, order_id) VALUES (?,?,?,?)",
                (body.get("product_id") or None, barcode, now(), order["order_id"] if order else None))
     ship = one(db, "SELECT * FROM shipment WHERE barcode=?", (barcode,))
@@ -546,6 +554,32 @@ def scan(db, params, q, body):
     if order:
         db.execute("UPDATE sales_order SET status='dispatched' WHERE order_id=? AND status IN ('new','packed')", (order["order_id"],))
     return {"ok": True, "barcode": barcode}
+
+
+@route("GET", "/api/labels")
+def labels(db, params, q, body):
+    """Everything needed to print 4x6 bills/labels for a batch, or for specific orders."""
+    where, args = ["o.status IN ('new','packed','dispatched')"], []
+    if q.get("order_ids"):
+        ids = [int(x) for x in q["order_ids"].split(",") if x.strip().isdigit()][:500]
+        where = ["o.order_id IN (%s)" % ",".join("?" * len(ids))]
+        args = ids
+    else:
+        if q.get("batch_id"):
+            where.append("o.batch_id=?")
+            args.append(q["batch_id"])
+        if q.get("unscanned") == "1":
+            where.append("NOT EXISTS (SELECT 1 FROM shipment s WHERE s.order_id=o.order_id)")
+    orders = rows(db, f"""SELECT o.order_id, o.order_code, o.payment_method, sv.name AS service, c.name, c.mobile,
+                         a.line1, a.line2, a.line3, a.city, a.state, a.pincode,
+                         (SELECT barcode FROM shipment WHERE order_id=o.order_id LIMIT 1) AS tracking
+                         FROM sales_order o JOIN customer c ON c.customer_id=o.customer_id
+                         LEFT JOIN address a ON a.address_id=o.address_id LEFT JOIN carrier_service sv ON sv.service_id=o.service_id
+                         WHERE {' AND '.join(where)} ORDER BY o.ordered_at, o.order_id LIMIT 500""", args)
+    for o in orders:
+        o["lines"] = rows(db, """SELECT p.name AS product, l.qty, l.amount FROM sales_order_line l JOIN product p ON p.product_id=l.product_id
+                                 WHERE l.order_id=? ORDER BY l.line_id""", (o["order_id"],))
+    return {"company": one(db, "SELECT * FROM company_profile WHERE id=1"), "orders": orders}
 
 
 @route("GET", "/api/scans")
@@ -1276,7 +1310,7 @@ def company_get(db, params, q, body):
 
 @route("PUT", "/api/company")
 def company_put(db, params, q, body):
-    fields = {k: body[k] for k in ("name", "address_line1", "address_line2", "address_line3", "city", "state", "pincode", "mobile") if k in body}
+    fields = {k: body[k] for k in ("name", "address_line1", "address_line2", "address_line3", "city", "state", "pincode", "mobile", "postal_customer_id") if k in body}
     if fields:
         db.execute(f"UPDATE company_profile SET {', '.join(k + '=?' for k in fields)} WHERE id=1", tuple(fields.values()))
     return one(db, "SELECT * FROM company_profile WHERE id=1")

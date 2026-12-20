@@ -104,7 +104,8 @@ CREATE TABLE company_profile (
     city          TEXT,
     state         TEXT,
     pincode       TEXT,
-    mobile        TEXT
+    mobile        TEXT,
+    postal_customer_id TEXT      -- India Post customer ID printed on labels
 );
 
 -- Sequential code generator (new records only; imported records keep their codes)
@@ -300,8 +301,8 @@ INSERT INTO carrier_service (service_id, carrier_id, name, courier_code) VALUES
     (1, 1, 'Business Parcel', 'BUSINESS_PARCEL'),
     (2, 1, 'Speed Post',      'SP_INLAND_PARCEL');
 INSERT INTO account (account_id, name, type) VALUES (1, 'Business account', 'bank');
-INSERT INTO company_profile (id, name, address_line1, address_line2, address_line3, city, state, pincode, mobile)
+INSERT INTO company_profile (id, name, address_line1, address_line2, address_line3, city, state, pincode, mobile, postal_customer_id)
 VALUES (1, 'BUYTOPIA', 'MAMPOZHIL,', 'NEAR MM MINI SUPERMARKET', 'POOKKOOTTUMPADAM - 679332',
-        'POOKKOOTTUMPADAM', 'KERALA', '679322', '7012574956');
+        'POOKKOOTTUMPADAM', 'KERALA', '679322', '7012574956', '1378605615');
 INSERT INTO code_counter (prefix, next_value) VALUES
     ('ORD', 1), ('PUR', 1), ('PRD', 9), ('CUS', 1), ('LON', 1), ('TXN', 1), ('PTY', 1), ('RET', 1);

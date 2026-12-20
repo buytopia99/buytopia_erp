@@ -289,6 +289,7 @@ async function orderDetail(id){
      <select id="ns">${['new','packed','dispatched','delivered','cancelled'].map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select>
      <button class="b" onclick="setStatus(${o.order_id})">Update status</button>
      <button class="b o" onclick="returnForm(${o.order_id})">Record return</button>
+     <button class="b o" onclick="printLabels(${o.order_id})">Print label</button>
      <button class="b o" onclick="closeModal()">Close</button>
      <button class="b" style="background:#b3261e;color:#fff;margin-left:auto" onclick="deleteOrderForm(${o.order_id})">Delete order</button></div>`);
   });
@@ -683,23 +684,124 @@ async function savePurchase(){
   });
 }
 
+
+/* ---------- 4x6 bills / labels ---------- */
+const C39={'0':'NNNWWNWNN','1':'WNNWNNNNW','2':'NNWWNNNNW','3':'WNWWNNNNN','4':'NNNWWNNNW','5':'WNNWWNNNN','6':'NNWWWNNNN','7':'NNNWNNWNW','8':'WNNWNNWNN','9':'NNWWNNWNN','A':'WNNNNWNNW','B':'NNWNNWNNW','C':'WNWNNWNNN','D':'NNNNWWNNW','E':'WNNNWWNNN','F':'NNWNWWNNN','G':'NNNNNWWNW','H':'WNNNNWWNN','I':'NNWNNWWNN','J':'NNNNWWWNN','K':'WNNNNNNWW','L':'NNWNNNNWW','M':'WNWNNNNWN','N':'NNNNWNNWW','O':'WNNNWNNWN','P':'NNWNWNNWN','Q':'NNNNNNWWW','R':'WNNNNNWWN','S':'NNWNNNWWN','T':'NNNNWNWWN','U':'WWNNNNNNW','V':'NWWNNNNNW','W':'WWWNNNNNN','X':'NWNNWNNNW','Y':'WWNNWNNNN','Z':'NWWNWNNNN','-':'NWNNNNWNW','.':'WWNNNNWNN',' ':'NWWNNNWNN','*':'NWNNWNWNN','$':'NWNWNWNNN','/':'NWNWNNNWN','+':'NWNNNWNWN','%':'NNNWNWNWN'};
+function code39(text,w,hgt){
+  text=String(text).toUpperCase();
+  if(![...text].every(c=>C39[c]&&c!=='*'))return '';
+  const pat=[...('*'+text+'*')].map(c=>C39[c]).join('N');
+  let x=0,rects='';
+  [...pat].forEach((c,i)=>{const m=c==='W'?3:1;if(i%2===0)rects+=`<rect x="${x}" y="0" width="${m}" height="1"/>`;x+=m});
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${x} 1" preserveAspectRatio="none" width="${w}" height="${hgt}" shape-rendering="crispEdges">${rects}</svg>`;
+}
+const LABEL_CSS=`@page{size:4in 6in;margin:0}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{margin:0;background:#ddd;font-family:Arial,Helvetica,sans-serif;color:#000}
+.bar{position:sticky;top:0;background:#1E3A6E;color:#fff;padding:10px 16px;display:flex;gap:14px;align-items:center;z-index:5}
+.bar button{background:#C9A95C;border:0;padding:8px 16px;font-weight:bold;cursor:pointer;border-radius:4px}
+.lb{width:4in;height:6in;margin:10px auto;background:#fff;border:2px solid #000;display:flex;flex-direction:column;overflow:hidden;page-break-after:always;break-after:page}
+.lb:last-child{page-break-after:auto;break-after:auto}
+.top{padding:6px 8px 4px;border-bottom:2px solid #000;text-align:center}
+.th{display:flex;justify-content:space-between;align-items:flex-start;min-height:42px}
+.th img{height:36px}.cod{background:#000;color:#fff;font-weight:bold;font-size:14px;padding:6px 20px;margin-bottom:2px;text-align:center}
+.amt{font-size:10.5px;text-align:right}
+.svc{font-size:21px;font-weight:bold;margin-top:-2px}.cid{font-size:11.5px}
+.bcw{margin-top:3px}.bcw .t{font-size:8px;margin-top:1px}
+.ft{display:flex;border-bottom:2px solid #000}.ft>div{flex:1;padding:6px 6px 6px}.ft>div+div{border-left:2px solid #000}
+.hd{background:#000;color:#fff;font-weight:bold;font-size:12px;padding:2px 5px;margin-bottom:4px}
+.ad{font-size:11.5px;line-height:1.3;overflow-wrap:anywhere;min-height:70px}.ad b{font-weight:normal;font-size:13.5px}
+.it{padding:6px;flex:1;border-bottom:2px solid #000;min-height:0;overflow:hidden}
+table{width:100%;border-collapse:collapse;font-size:10.5px}th,td{border:1px solid #000;padding:3px 4px;text-align:left}td.n,th.n{text-align:right}
+.ins{display:flex;align-items:center;gap:6px;padding:5px 8px}.ins .tx{flex:1;font-size:7px;line-height:1.35}.ins .tx b{font-size:8px}
+.ins img.c{height:34px}.ins img.f{height:34px}
+.ty{background:#000;color:#fff;text-align:center;font-weight:bold;font-size:9px;padding:5px}
+@media print{body{background:#fff}.bar{display:none}.lb{margin:0;border:2px solid #000}}`;
+function labelHTML(o,co,base){
+  const money=n=>(+n).toFixed(2);
+  const total=o.lines.reduce((t,l)=>t+l.amount,0);
+  const cod=o.payment_method==='COD';
+  const svc=({'Speed Post':'SPEED PARCEL','Business Parcel':'BUSINESS PARCEL'})[o.service]||(o.service||'').toUpperCase();
+  const l1=o.line1||'';
+  const parts=[l1,o.line2,o.line3].filter(Boolean);
+  [o.city,o.state,o.pincode].forEach(x=>{if(x&&!l1.toLowerCase().includes(String(x).toLowerCase()))parts.push(x)});
+  const from=[co.address_line1,co.address_line2,co.address_line3].filter(Boolean).join(' ');
+  return `<div class="lb"><div class="top"><div class="th"><img src="${base}/label_logo.png"><div><div class="cod">${cod?'COD':'PREPAID'}</div>${cod?`<div class="amt">Rs. ${money(total)}</div>`:''}</div></div>
+   <div class="svc">${esc(svc)}</div>${co.postal_customer_id?`<div class="cid">CUSTOMER ID - ${esc(co.postal_customer_id)}</div>`:''}
+   <div class="bcw">${code39(o.order_code,260,36)||''}<div class="t">${esc(o.order_code)}</div></div></div>
+  <div class="ft"><div><div class="hd">FROM</div><div class="ad"><b>${esc(co.name)}</b><br>${esc(from)}<br>${co.mobile?'Phone - '+esc(co.mobile):''}</div></div>
+   <div><div class="hd">TO</div><div class="ad"><b>${esc(o.name)}</b><br>${esc(parts.join(', '))}<br>Phone - ${esc(o.mobile)}</div></div></div>
+  <div class="it"><div class="hd">ITEMS</div><table><tr><th>#</th><th>Product</th><th class="n">Qty</th><th class="n">Unit Price</th><th class="n">Total Price</th></tr>
+   ${o.lines.map((l,i)=>`<tr><td>${i+1}</td><td>${esc(l.product)}</td><td class="n">${l.qty}</td><td class="n">${money(l.amount/l.qty)}</td><td class="n">${money(l.amount)}</td></tr>`).join('')}
+   <tr><td colspan="4" class="n">TOTAL</td><td class="n">${money(total)}</td></tr></table></div>
+  <div class="ins"><div class="tx"><b>IMPORTANT INSTRUCTIONS</b><br>Report damaged/incorrect items promptly.<br>Warranty/replacement is subject to product terms.<br>Return products in original condition and packaging.<br>Contact support within the specified return period.</div>
+   <img class="c" src="${base}/label_care.png"><img class="f" src="${base}/label_fragile.png"></div>
+  <div class="ty">Thank you for choosing ${esc(co.name?co.name[0]+co.name.slice(1).toLowerCase():'Buytopia')}.</div></div>`;
+}
+async function printLabels(orderId){
+  const w=window.open('','_blank');
+  if(!w){toast('Allow pop-ups for this page to open the labels',true);return}
+  w.document.write('<p style="font-family:Arial;padding:20px">Preparing labels…</p>');
+  try{
+    const q=orderId?'order_ids='+orderId:`batch_id=${val('lb_b')}&unscanned=${document.getElementById('lb_u').checked?1:0}`;
+    const d=await api('labels?'+q);
+    if(!d.orders.length){w.close();toast('No orders to print for this selection',true);return}
+    const base=location.origin;
+    w.document.open();
+    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>BUYTOPIA labels</title><style>${LABEL_CSS}</style></head><body>
+     <div class="bar"><button onclick="print()">Print / Save as PDF</button><span>${d.orders.length} label(s), 4×6 in. In the print window set Margins: None and Scale: 100%.</span></div>
+     ${d.orders.map(o=>labelHTML(o,d.company,base)).join('')}</body></html>`);
+    w.document.close();
+  }catch(e){w.close();toast(e.message,true)}
+}
+
 /* ---------- Dispatch ---------- */
 VIEWS.dispatch=async v=>{
   const [b,s]=await Promise.all([api('batches'),api('scans')]);
   const active=b.find(x=>x.is_active);
   v.innerHTML=head('Packing & dispatch',`<a class="b" href="/api/export/courier${active?'?batch_id='+active.batch_id:''}">Download courier CSV${active?' (batch '+esc(active.name)+')':''}</a>`)+`
   <div class="split">
-   <div class="card"><h2>Scan a parcel barcode</h2>
-    <div class="row"><div><label>Tracking barcode</label><input id="s_b" placeholder="EL123456789IN" autofocus></div><div><label>Order code (optional)</label><input id="s_o" placeholder="e.g. ORD-000012 or 02C43396"></div></div>
-    <button class="b g" onclick="doScan()">Save scan</button>
-    <h2 style="margin-top:18px">Recent scans</h2>${table([{h:'Barcode',f:r=>esc(r.tracking_barcode)},{h:'Order',f:r=>esc(r.order_code||'')},{h:'When',f:r=>fmt(r.scanned_at)}],s.slice(0,12))}</div>
-   <div class="card"><h2>Dispatch batches</h2>
+   <div class="card"><h2>Scan: order ID, then tracking ID</h2>
+    <p class="mut">Scan the barcode on the bill (order ID) first. The order shows up so you can check it, then scan the post office tracking ID stuck on the parcel. It saves by itself and is ready for the next parcel.</p>
+    <div class="row"><div><label>1. Order ID (bill barcode)</label><input id="s_o" placeholder="scan or type, press Enter" autocomplete="off" autofocus onkeydown="if(event.key==='Enter'){event.preventDefault();scanOrder()}"></div>
+    <div><label>2. Tracking ID</label><input id="s_b" placeholder="EL123456789IN" autocomplete="off" disabled onkeydown="if(event.key==='Enter'){event.preventDefault();doScan()}"></div></div>
+    <div id="s_info" class="mut" style="margin:8px 0;min-height:22px"></div>
+    <div class="bar"><button class="b g" onclick="doScan()">Save pair</button><button class="b o" onclick="resetScan()">Clear</button></div>
+    <h2 style="margin-top:18px">Recent scans</h2>${table([{h:'Order',f:r=>esc(r.order_code||'')},{h:'Tracking ID',f:r=>esc(r.tracking_barcode)},{h:'When',f:r=>fmt(r.scanned_at)}],s.slice(0,12))}</div>
+   <div class="card"><h2>Bills / labels (4×6 in)</h2>
+    <div class="row"><div><label>Batch</label><select id="lb_b">${b.slice(0,40).map(x=>`<option value="${x.batch_id}" ${x.is_active?'selected':''}>${esc(x.name)} (${x.orders} orders)</option>`).join('')}</select></div></div>
+    <label style="display:flex;gap:6px;align-items:center;margin:8px 0"><input id="lb_u" type="checkbox" checked style="width:auto"> Only orders without a tracking ID yet</label>
+    <div class="bar"><button class="b g" onclick="printLabels()">Open bills to print / save as PDF</button></div>
+    <p class="mut">Opens one 4×6 label per order. In the print window choose your label printer, or "Save as PDF" for one merged file.</p>
+    <h2 style="margin-top:18px">Dispatch batches</h2>
     <div class="bar"><input id="bn" placeholder="New batch name"><button class="b" onclick="newBatch()">Create &amp; activate</button></div>
     ${table([{h:'Batch',f:r=>esc(r.name)},{h:'Date',f:r=>esc(r.batch_date||'')},{h:'Orders',n:1,f:r=>r.orders},{h:'',f:r=>r.is_active?'<span class="tag done">Active</span>':`<button class="b o s" onclick="activateBatch(${r.batch_id})">Make active</button>`}],b.slice(0,15))}
     <p class="mut">New orders join the active batch automatically.</p></div>
   </div>`;
 };
-async function doScan(){await act(async()=>{const r=await api('scan','POST',{barcode:val('s_b'),order_code:val('s_o')});toast('Saved '+r.barcode);route()})}
+let SCAN_ORDER=null;
+function resetScan(){SCAN_ORDER=null;const o=document.getElementById('s_o'),t=document.getElementById('s_b');if(!o)return;o.value='';t.value='';t.disabled=true;o.disabled=false;document.getElementById('s_info').innerHTML='';o.focus()}
+async function scanOrder(){
+  const code=val('s_o').trim().toUpperCase();if(!code)return;
+  await act(async()=>{
+    const hits=await api('orders?limit=20&q='+encodeURIComponent(code));
+    const o=hits.find(x=>x.order_code.toUpperCase()===code);
+    if(!o)throw new Error('No order with ID '+code);
+    const d=await api('orders/'+o.order_id);
+    if(d.shipments.length)throw new Error('Order '+code+' already has tracking ID '+d.shipments[0].barcode);
+    if(['cancelled','returned','delivered'].includes(d.status))throw new Error('Order '+code+' is '+d.status);
+    SCAN_ORDER=code;
+    document.getElementById('s_info').innerHTML='<b>'+esc(d.customer)+'</b> · '+d.lines.map(l=>esc(l.product)+' ×'+l.qty).join(', ')+' · '+esc(d.payment_method);
+    document.getElementById('s_o').disabled=true;const t=document.getElementById('s_b');t.disabled=false;t.focus();
+  });
+  if(!SCAN_ORDER){const o=document.getElementById('s_o');o.value='';o.focus()}
+}
+async function doScan(){
+  if(!SCAN_ORDER){await scanOrder();return}
+  const bc=val('s_b').trim().toUpperCase();if(!bc)return;
+  let ok=false;
+  await act(async()=>{await api('scan','POST',{barcode:bc,order_code:SCAN_ORDER});ok=true;toast(SCAN_ORDER+' ↔ '+bc+' saved')});
+  if(ok){SCAN_ORDER=null;route();setTimeout(()=>{const o=document.getElementById('s_o');if(o)o.focus()},500)}else{const t=document.getElementById('s_b');t.value='';t.focus()}
+}
 async function newBatch(){await act(async()=>{await api('batches','POST',{name:val('bn'),activate:true});toast('Batch created');route()})}
 async function activateBatch(id){await act(async()=>{await api(`batches/${id}/activate`,'POST',{});route()})}
 
@@ -818,11 +920,11 @@ VIEWS.reports=async v=>{
 /* ---------- Settings ---------- */
 VIEWS.settings=async v=>{
   const c=await api('company');
-  v.innerHTML=head('Settings')+`<div class="card"><h2>Company / sender details (used on courier export)</h2>
-  <div class="row">${[['name','Name'],['address_line1','Address line 1'],['address_line2','Address line 2'],['address_line3','Address line 3'],['city','City'],['state','State'],['pincode','Pincode'],['mobile','Mobile']].map(([k,l])=>`<div><label>${l}</label><input id="co_${k}" value="${esc(c[k])}"></div>`).join('')}</div>
+  v.innerHTML=head('Settings')+`<div class="card"><h2>Company / sender details (used on courier export and labels)</h2>
+  <div class="row">${[['name','Name'],['address_line1','Address line 1'],['address_line2','Address line 2'],['address_line3','Address line 3'],['city','City'],['state','State'],['pincode','Pincode'],['mobile','Mobile'],['postal_customer_id','India Post customer ID (printed on labels)']].map(([k,l])=>`<div><label>${l}</label><input id="co_${k}" value="${esc(c[k])}"></div>`).join('')}</div>
   <button class="b g" onclick="saveCompany()">Save</button></div>`;
 };
-async function saveCompany(){await act(async()=>{const b={};['name','address_line1','address_line2','address_line3','city','state','pincode','mobile'].forEach(k=>b[k]=val('co_'+k));await api('company','PUT',b);toast('Saved')})}
+async function saveCompany(){await act(async()=>{const b={};['name','address_line1','address_line2','address_line3','city','state','pincode','mobile','postal_customer_id'].forEach(k=>b[k]=val('co_'+k));await api('company','PUT',b);toast('Saved')})}
 
 route();
 </script>
