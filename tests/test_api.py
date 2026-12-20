@@ -228,6 +228,19 @@ s, oc = call("POST", "orders", {"customer_name": "Case T", "mobile": "9888888883
 code = oc["order_code"].lower()
 check("scan order code case-insensitive", call("POST", "scan", {"barcode": "EL555111222IN", "order_code": code})[0] == 200)
 
+# ---------- product weight (grams) ----------
+s, pw = call("POST", "products", {"name": "Weight Test", "selling_price": "10", "weight_g": "450"})
+check("create product with weight", s == 200)
+wt = lambda pid: next(p["weight_g"] for p in call("GET", "products")[1] if p["product_id"] == pid)
+check("weight stored", wt(pw["product_id"]) == 450)
+check("update weight", call("PUT", f"products/{pw['product_id']}", {"weight_g": "600"})[0] == 200 and wt(pw["product_id"]) == 600)
+check("update price keeps weight", call("PUT", f"products/{pw['product_id']}", {"selling_price": "12"})[0] == 200 and wt(pw["product_id"]) == 600)
+check("negative weight rejected", call("PUT", f"products/{pw['product_id']}", {"weight_g": "-5"})[0] == 400)
+check("decimal weight rejected", call("PUT", f"products/{pw['product_id']}", {"weight_g": "12.5"})[0] == 400)
+check("clear weight", call("PUT", f"products/{pw['product_id']}", {"weight_g": ""})[0] == 200 and wt(pw["product_id"]) is None)
+s, r = call("POST", "products/bulk", {"rows": [{"name": "Weight Test", "weight_g": "700"}, {"name": "Weight Test 2", "selling_price": "5", "weight_g": "90"}]})
+check("bulk import sets weight", s == 200 and wt(pw["product_id"]) == 700 and any(p["name"] == "Weight Test 2" and p["weight_g"] == 90 for p in call("GET", "products")[1]), str(r))
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")

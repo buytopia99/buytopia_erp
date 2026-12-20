@@ -214,6 +214,20 @@ def products(db, params, q, body):
                        FROM product p JOIN stock_on_hand s ON s.product_id=p.product_id ORDER BY p.product_id""")
 
 
+def _set_weight(db, pid, value):
+    """Store a product's weight in grams (product_packaging). Blank clears it."""
+    if value in (None, ""):
+        db.execute("UPDATE product_packaging SET weight_g=NULL WHERE product_id=?", (pid,))
+        return
+    w = to_num(value)
+    if w < 0 or w != int(w):
+        raise ApiError("weight must be a whole number of grams")
+    if db.execute("SELECT 1 FROM product_packaging WHERE product_id=?", (pid,)).fetchone():
+        db.execute("UPDATE product_packaging SET weight_g=? WHERE product_id=?", (int(w), pid))
+    else:
+        db.execute("INSERT INTO product_packaging (product_id, weight_g) VALUES (?,?)", (pid, int(w)))
+
+
 @route("POST", "/api/products")
 def product_create(db, params, q, body):
     need(body, "name")
@@ -222,6 +236,8 @@ def product_create(db, params, q, body):
                      (code, body["name"].strip(), to_num(body.get("standard_cost")), to_num(body.get("selling_price")),
                       to_num(body.get("mrp")), int(to_num(body.get("low_stock_limit"), 10))))
     pid = cur.lastrowid
+    if body.get("weight_g") not in (None, ""):
+        _set_weight(db, pid, body["weight_g"])
     if to_num(body.get("opening_qty")):
         db.execute("INSERT INTO stock_movement (product_id, moved_on, qty_change, movement_type, note) VALUES (?,?,?,?,?)",
                    (pid, today(), int(to_num(body["opening_qty"])), "opening", "opening stock"))
@@ -231,11 +247,14 @@ def product_create(db, params, q, body):
 @route("PUT", r"/api/products/(?P<id>\d+)")
 def product_update(db, params, q, body):
     fields = {k: body[k] for k in ("name", "standard_cost", "selling_price", "mrp", "low_stock_limit", "is_active") if k in body}
-    if not fields:
+    if not fields and "weight_g" not in body:
         raise ApiError("nothing to update")
-    sets = ", ".join(f"{k}=?" for k in fields)
-    db.execute(f"UPDATE product SET {sets} WHERE product_id=?", (*fields.values(), params["id"]))
-    return one(db, "SELECT * FROM product WHERE product_id=?", (params["id"],))
+    if fields:
+        sets = ", ".join(f"{k}=?" for k in fields)
+        db.execute(f"UPDATE product SET {sets} WHERE product_id=?", (*fields.values(), params["id"]))
+    if "weight_g" in body:
+        _set_weight(db, params["id"], body["weight_g"])
+    return one(db, "SELECT p.*, (SELECT weight_g FROM product_packaging k WHERE k.product_id=p.product_id) AS weight_g FROM product p WHERE product_id=?", (params["id"],))
 
 
 @route("POST", "/api/stock/adjust")
@@ -1228,7 +1247,7 @@ def norm_products(db, rows_in):
     for r in rows_in:
         name = re.sub(r"\s+", " ", str(r.get("name") or "")).strip()
         errors, notes = [], []
-        nums = {k: _num_or_none(r.get(k)) for k in ("standard_cost", "selling_price", "mrp", "opening_qty", "low_stock_limit")}
+        nums = {k: _num_or_none(r.get(k)) for k in ("standard_cost", "selling_price", "mrp", "opening_qty", "low_stock_limit", "weight_g")}
         if not name:
             errors.append("name missing")
         elif name.lower() in seen:
@@ -1264,10 +1283,13 @@ def products_bulk(db, params, q, body):
             sets = {k: r[k] for k in ("standard_cost", "selling_price", "mrp", "low_stock_limit") if r[k] is not None}
             if sets:
                 db.execute(f"UPDATE product SET {', '.join(k + '=?' for k in sets)} WHERE product_id=?", (*sets.values(), r["product_id"]))
+            if r["weight_g"] is not None:
+                _set_weight(db, r["product_id"], r["weight_g"])
             updated += 1
         else:
             product_create(db, {}, {}, {"name": r["name"], "standard_cost": r["standard_cost"] or 0, "selling_price": r["selling_price"] or 0,
-                                       "mrp": r["mrp"] or 0, "low_stock_limit": int(r["low_stock_limit"] or 10), "opening_qty": r["opening_qty"] or 0})
+                                       "mrp": r["mrp"] or 0, "low_stock_limit": int(r["low_stock_limit"] or 10), "opening_qty": r["opening_qty"] or 0,
+                                       "weight_g": r["weight_g"]})
             created += 1
     return {"created": created, "updated": updated}
 
