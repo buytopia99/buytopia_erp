@@ -42,7 +42,7 @@ label{display:block;font-size:12px;color:var(--mut);margin-bottom:3px}
 .row{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin-bottom:12px}
 .bar{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}.bar input,.bar select{width:auto;min-width:160px}
 .tag{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:600;background:#e8ecf5;color:var(--navy)}
-.tag.in_dispatch{background:#ece1f7;color:#5a2d91}.tag.label_printed{background:#d6eef2;color:#0e5b6b}.tag.new{background:#fdf1d3;color:#8a6410}.selbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#fff7e0;border:1px solid #C9A95C;padding:8px 12px;border-radius:8px;margin:8px 0}.tag.packed,.tag.dispatched{background:#dde8fb;color:#1E3A6E}
+.tag.in_dispatch{background:#ece1f7;color:#5a2d91}.tag.label_printed{background:#d6eef2;color:#0e5b6b}.tag.new{background:#fdf1d3;color:#8a6410}.scan2{display:grid;grid-template-columns:1fr 1fr;gap:14px}.scan2 input{font-size:18px;padding:12px}.scanmsg{margin-top:10px;min-height:44px}.scanmsg>div{padding:10px 14px;border-radius:8px;font-size:15px}.scanmsg .ok{background:#d9f1e6;color:#1f6b48}.scanmsg .warn{background:#fbe0dc;color:#9b2a1c;font-weight:600}.scanmsg .info{background:#e6eefb;color:#1E3A6E}@media(max-width:700px){.scan2{grid-template-columns:1fr}}.selbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#fff7e0;border:1px solid #C9A95C;padding:8px 12px;border-radius:8px;margin:8px 0}.tag.packed,.tag.dispatched{background:#dde8fb;color:#1E3A6E}
 .tag.delivered,.tag.done,.tag.closed,.tag.Delivered{background:#d9f1e6;color:var(--ok)}
 .tag.returned,.tag.cancelled,.tag.pending,.tag.NotDelivered{background:#fbe0dc;color:var(--bad)}
 .mut{color:var(--mut)}.pos{color:var(--ok)}.neg{color:var(--bad)}
@@ -790,14 +790,19 @@ async function printLabels(orderId){
 /* ---------- Dispatch ---------- */
 VIEWS.dispatch=async v=>{
   await loadRef();
-  v.innerHTML=head('Packing & dispatch')+`<div class="card"><h2>Dispatch queue</h2>
+  v.innerHTML=head('Packing & dispatch')+`<div class="card scan"><h2>Scan parcel</h2>
+  <div class="scan2"><div><label>1 · Product ID <span class="mut">(barcode on the bill)</span></label><input id="s_o" placeholder="scan here first" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();scanProduct()}"></div>
+  <div><label>2 · Tracking ID <span class="mut">(post office sticker)</span></label><input id="s_b" placeholder="then scan here" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();scanTracking()}"></div></div>
+  <div id="s_msg" class="scanmsg"></div><div id="scan_recent"></div></div>
+  <div class="card" style="margin-top:14px"><h2>Dispatch queue</h2>
   <p class="mut">Orders you add from Sales appear here. Select orders to print their 4×6 labels, or print everything shown. After printing, you confirm and they move to “label printed”.</p>`+
   fbar('dq',[{k:'q',label:'Search',ph:'order, name, mobile',w:'220px'},{k:'from',label:'From',type:'date'},{k:'to',label:'To',type:'date'},
    {k:'status',label:'Status',type:'select',opts:[['','In dispatch + label printed'],['in_dispatch','In dispatch (not printed)'],['label_printed','Label printed']]},
    {k:'payment',label:'Payment',type:'select',opts:[['','All'],['COD','COD'],['PREPAID','Prepaid']]}],loadDispatch,true)+
   `<div id="dq_bar"></div><div id="dq"></div></div>
   <details class="card" style="margin-top:14px"><summary style="cursor:pointer;font-weight:600">Scanning, batches and batch labels (previous tools)</summary><div id="dlegacy" style="margin-top:12px"></div></details>`;
-  loadDispatch();
+  loadDispatch();loadRecentScans();
+  setTimeout(()=>{const o=document.getElementById('s_o');if(o)o.focus()},300);
   await dispatchLegacy(document.getElementById('dlegacy'));
 };
 async function loadDispatch(){
@@ -854,17 +859,10 @@ async function markPrinted(ids,w){
   }catch(e){toast(e.message,true)}
 }
 async function dispatchLegacy(v){
-  const [b,s]=await Promise.all([api('batches'),api('scans')]);
+  const b=await api('batches');
   const active=b.find(x=>x.is_active);
   v.innerHTML=`<p><a class="b" href="/api/export/courier${active?'?batch_id='+active.batch_id:''}">Download courier CSV${active?' (batch '+esc(active.name)+')':''}</a></p>
   <div class="split">
-   <div class="card"><h2>Scan: order ID, then tracking ID</h2>
-    <p class="mut">Scan the barcode on the bill (order ID) first. The order shows up so you can check it, then scan the post office tracking ID stuck on the parcel. It saves by itself and is ready for the next parcel.</p>
-    <div class="row"><div><label>1. Order ID (bill barcode)</label><input id="s_o" placeholder="scan or type, press Enter" autocomplete="off" autofocus onkeydown="if(event.key==='Enter'){event.preventDefault();scanOrder()}"></div>
-    <div><label>2. Tracking ID</label><input id="s_b" placeholder="EL123456789IN" autocomplete="off" disabled onkeydown="if(event.key==='Enter'){event.preventDefault();doScan()}"></div></div>
-    <div id="s_info" class="mut" style="margin:8px 0;min-height:22px"></div>
-    <div class="bar"><button class="b g" onclick="doScan()">Save pair</button><button class="b o" onclick="resetScan()">Clear</button></div>
-    <h2 style="margin-top:18px">Recent scans</h2>${table([{h:'Order',f:r=>esc(r.order_code||'')},{h:'Tracking ID',f:r=>esc(r.tracking_barcode)},{h:'When',f:r=>fmt(r.scanned_at)}],s.slice(0,12))}</div>
    <div class="card"><h2>Bills / labels (4×6 in)</h2>
     <div class="row"><div><label>Batch</label><select id="lb_b">${b.slice(0,40).map(x=>`<option value="${x.batch_id}" ${x.is_active?'selected':''}>${esc(x.name)} (${x.orders} orders)</option>`).join('')}</select></div></div>
     <label style="display:flex;gap:6px;align-items:center;margin:8px 0"><input id="lb_u" type="checkbox" checked style="width:auto"> Only orders without a tracking ID yet</label>
@@ -877,28 +875,49 @@ async function dispatchLegacy(v){
   </div>`;
 };
 let SCAN_ORDER=null;
-function resetScan(){SCAN_ORDER=null;const o=document.getElementById('s_o'),t=document.getElementById('s_b');if(!o)return;o.value='';t.value='';t.disabled=true;o.disabled=false;document.getElementById('s_info').innerHTML='';o.focus()}
-async function scanOrder(){
+function scanMsg(kind,html){const m=document.getElementById('s_msg');if(m)m.innerHTML=html?`<div class="${kind}">${html}</div>`:''}
+function scanReset(focusFirst=true){
+  SCAN_ORDER=null;const o=document.getElementById('s_o'),t=document.getElementById('s_b');if(!o)return;
+  o.value='';t.value='';if(focusFirst)o.focus();
+}
+let SCAN_PENDING=null,SCAN_FAILED=false;
+function scanProduct(){
   const code=val('s_o').trim().toUpperCase();if(!code)return;
-  await act(async()=>{
+  SCAN_ORDER=null;SCAN_FAILED=false;
+  document.getElementById('s_b').focus();   // move on at once so a fast scanner's next scan lands in the tracking field
+  SCAN_PENDING=scanLookup(code);
+}
+async function scanLookup(code){
+  try{
     const hits=await api('orders?limit=20&q='+encodeURIComponent(code));
     const o=hits.find(x=>x.order_code.toUpperCase()===code);
-    if(!o)throw new Error('No order with ID '+code);
+    if(!o){scanMsg('warn','⚠ Product ID <b>'+esc(code)+'</b> was not found. Nothing was saved. Scan the bill barcode again.');(SCAN_FAILED=true,scanReset());return}
     const d=await api('orders/'+o.order_id);
-    if(d.shipments.length)throw new Error('Order '+code+' already has tracking ID '+d.shipments[0].barcode);
-    if(['cancelled','returned','delivered'].includes(d.status))throw new Error('Order '+code+' is '+d.status);
-    SCAN_ORDER=code;
-    document.getElementById('s_info').innerHTML='<b>'+esc(d.customer)+'</b> · '+d.lines.map(l=>esc(l.product)+' ×'+l.qty).join(', ')+' · '+esc(d.payment_method);
-    document.getElementById('s_o').disabled=true;const t=document.getElementById('s_b');t.disabled=false;t.focus();
-  });
-  if(!SCAN_ORDER){const o=document.getElementById('s_o');o.value='';o.focus()}
+    if(d.shipments.length){scanMsg('warn','⚠ <b>'+esc(code)+'</b> already has tracking ID <b>'+esc(d.shipments[0].barcode)+'</b>. Nothing was saved.');(SCAN_FAILED=true,scanReset());return}
+    if(['cancelled','returned','delivered'].includes(d.status)){scanMsg('warn','⚠ <b>'+esc(code)+'</b> is '+esc(d.status)+', so it cannot be dispatched.');(SCAN_FAILED=true,scanReset());return}
+    SCAN_ORDER=o.order_code;
+    scanMsg('info','<b>'+esc(o.order_code)+'</b> · '+esc(d.customer)+' · '+d.lines.map(l=>esc(l.product)+' ×'+l.qty).join(', ')+' · '+esc(d.payment_method)+' — now scan the tracking ID');
+  }catch(e){scanMsg('warn','⚠ '+esc(e.message));(SCAN_FAILED=true,scanReset())}
 }
-async function doScan(){
-  if(!SCAN_ORDER){await scanOrder();return}
+async function scanTracking(){
   const bc=val('s_b').trim().toUpperCase();if(!bc)return;
-  let ok=false;
-  await act(async()=>{await api('scan','POST',{barcode:bc,order_code:SCAN_ORDER});ok=true;toast(SCAN_ORDER+' ↔ '+bc+' saved')});
-  if(ok){SCAN_ORDER=null;route();setTimeout(()=>{const o=document.getElementById('s_o');if(o)o.focus()},500)}else{const t=document.getElementById('s_b');t.value='';t.focus()}
+  const waited=!!SCAN_PENDING;
+  if(SCAN_PENDING){await SCAN_PENDING;SCAN_PENDING=null}
+  if(!SCAN_ORDER){
+    if(waited&&SCAN_FAILED){SCAN_FAILED=false;document.getElementById('s_b').value='';document.getElementById('s_o').focus();return}
+    SCAN_FAILED=false;scanMsg('warn','⚠ No Product ID scanned for tracking ID <b>'+esc(bc)+'</b>. Nothing was saved. Scan the Product ID first.');scanReset();return;
+  }
+  const code=SCAN_ORDER;
+  try{
+    await api('scan','POST',{barcode:bc,order_code:code});
+    scanMsg('ok','✔ Saved: <b>'+esc(code)+'</b> ↔ <b>'+esc(bc)+'</b>');
+    scanReset();loadRecentScans();if(document.getElementById('dq'))loadDispatch();
+  }catch(e){scanMsg('warn','⚠ Not saved ('+esc(code)+' / '+esc(bc)+'): '+esc(e.message));scanReset()}
+}
+async function loadRecentScans(){
+  const h=document.getElementById('scan_recent');if(!h)return;
+  const s=(await api('scans')).filter(r=>r.order_code).slice(0,5);
+  h.innerHTML=s.length?`<p class="mut" style="margin:12px 0 4px">Last saved pairs</p>`+table([{h:'Product ID',f:r=>esc(r.order_code)},{h:'Tracking ID',f:r=>esc(r.tracking_barcode)},{h:'When',f:r=>fmt(r.scanned_at)}],s):'';
 }
 async function newBatch(){await act(async()=>{await api('batches','POST',{name:val('bn'),activate:true});toast('Batch created');route()})}
 async function activateBatch(id){await act(async()=>{await api(`batches/${id}/activate`,'POST',{});route()})}

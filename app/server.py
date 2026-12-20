@@ -584,7 +584,7 @@ def scan(db, params, q, body):
         raise ApiError("barcode must look like EL123456789IN or CL123456789IN")
     order = None
     if body.get("order_code"):
-        order = one(db, "SELECT * FROM sales_order WHERE order_code=?", (body["order_code"].strip(),))
+        order = one(db, "SELECT * FROM sales_order WHERE order_code=? COLLATE NOCASE", (body["order_code"].strip(),))
         if not order:
             raise ApiError("order not found: " + body["order_code"], 404)
     if one(db, "SELECT 1 AS x FROM packing_scan WHERE tracking_barcode=?", (barcode,)):

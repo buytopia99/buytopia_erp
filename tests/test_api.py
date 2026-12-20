@@ -223,6 +223,11 @@ check("bulk delete", s == 200 and r["deleted"] == 3, str(r))
 check("bulk delete restores stock", stock(5) == sq0, f"{stock(5)} vs {sq0}")
 check("bulk delete removed orders", all(call("GET", f"orders/{i}")[0] == 404 for i in ids))
 
+# ---------- scan matches the order code regardless of case ----------
+s, oc = call("POST", "orders", {"customer_name": "Case T", "mobile": "9888888883", "payment_method": "COD", "items": [{"product_id": 5, "qty": 1}]})
+code = oc["order_code"].lower()
+check("scan order code case-insensitive", call("POST", "scan", {"barcode": "EL555111222IN", "order_code": code})[0] == 200)
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")
