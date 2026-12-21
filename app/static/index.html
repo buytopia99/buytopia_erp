@@ -1076,9 +1076,22 @@ function dispatchBar(){
   const h=document.getElementById('dq_bar');if(!h)return;
   const n=SEL.dq.size,all=(window._dqData||[]).length,mwhy=n?mergeCheck():'';
   const printWhy=printBlock();
-  h.innerHTML=`<div class="selbar">${n?`<b>${n} selected</b><button class="b s" onclick="printQueue([...SEL.dq])">Print labels (selected)</button><button class="b o s" ${mwhy?'disabled':''} title="${esc(mwhy||'Put the selected split parts back into one order')}" onclick="mergeSelected()">Merge</button><button class="b o s" onclick="removeFromDispatch()">Remove from dispatch</button><button class="b o s" onclick="clearDispatched([...SEL.dq])">Clear from list</button><button class="b o s" onclick="SEL.dq.clear();loadDispatch()">Clear selection</button>`:'<span class="mut">Tick orders to print selected, or</span>'}
+  h.innerHTML=`<div class="selbar">${n?`<b>${n} selected</b><button class="b s" onclick="printQueue([...SEL.dq])">Print labels (selected)</button><button class="b o s" ${mwhy?'disabled':''} title="${esc(mwhy||'Put the selected split parts back into one order')}" onclick="mergeSelected()">Merge</button><button class="b o s" onclick="removeFromDispatch()">Remove from dispatch</button><button class="b o s" onclick="clearDispatched([...SEL.dq])">Clear from list</button><button class="b g s" onclick="downloadDispatchXlsx([...SEL.dq])">Download XLSX (India Post)</button><button class="b o s" onclick="SEL.dq.clear();loadDispatch()">Clear selection</button>`:'<span class="mut">Tick orders to print selected, or</span>'}
    <span style="margin-left:auto"></span>${(window._dqData||[]).some(r=>r.status==='dispatched')?'<button class="b o s" onclick="clearDispatched(null)">Clear all dispatched</button>':''}<button class="b o s" id="dq_discard" style="display:none" onclick="dqDiscard()">Discard edits</button><button class="b s" id="dq_save" disabled onclick="dqSave()">Save</button><button class="b g s" id="dq_printall" ${printWhy?'disabled':''} title="${esc(printWhy||'Print the labels of everything in the list')}" onclick="printQueue((window._dqData||[]).map(r=>r.order_id))">Print all labels (${all})</button></div>`;
   dqSaveState();
+}
+async function downloadDispatchXlsx(ids){
+  const rows=(window._dqData||[]).filter(r=>ids.includes(r.order_id)),miss=rows.filter(r=>!r.barcode);
+  if(miss.length){toast('These orders have no tracking ID yet: '+miss.map(r=>r.order_code).join(', '),true);return}
+  await act(async()=>{
+    busyOn();
+    try{
+      const r=await fetch('/api/export/dispatch-xlsx',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order_ids:ids})});
+      if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.error||'Export failed')}
+      downloadBlob('dispatch_'+new Date().toISOString().slice(0,10)+'.xlsx',await r.blob());
+      toast(rows.length+' order(s) exported');
+    }finally{busyOff()}
+  });
 }
 async function clearDispatched(ids){
   const n=ids?ids.length:(window._dqData||[]).filter(r=>r.status==='dispatched').length;

@@ -1181,6 +1181,100 @@ def export_courier(db, params, q, body):
     return Raw(out.getvalue().encode("utf-8"), "text/csv", "courier_export.csv")
 
 
+def make_xlsx(table, sheet="Sheet1", text_cols=()):
+    """Minimal .xlsx writer (standard library only). table = list of rows, first row = header. Numbers stay numbers
+    unless the column is in text_cols (mobile numbers, pincodes, tracking IDs)."""
+    import zipfile
+    from xml.sax.saxutils import escape
+
+    def col(i):
+        s = ""
+        i += 1
+        while i:
+            i, m = divmod(i - 1, 26)
+            s = chr(65 + m) + s
+        return s
+    head = table[0]
+    body = []
+    for ri, row in enumerate(table, start=1):
+        cells = []
+        for ci, v in enumerate(row):
+            ref = "%s%d" % (col(ci), ri)
+            if v is None or v == "":
+                continue
+            if ri > 1 and isinstance(v, (int, float)) and head[ci] not in text_cols:
+                cells.append('<c r="%s"><v>%s</v></c>' % (ref, repr(v) if isinstance(v, float) else v))
+            else:
+                cells.append('<c r="%s" t="inlineStr"%s><is><t xml:space="preserve">%s</t></is></c>' % (ref, ' s="1"' if ri == 1 else "", escape(str(v))))
+        body.append('<row r="%d">%s</row>' % (ri, "".join(cells)))
+    widths = "".join('<col min="%d" max="%d" width="%d" customWidth="1"/>' % (i + 1, i + 1, max(12, min(34, len(str(h)) + 3))) for i, h in enumerate(head))
+    files = {
+        "[Content_Types].xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>',
+        "_rels/.rels": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+        "xl/workbook.xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="%s" sheetId="1" r:id="rId1"/></sheets></workbook>' % escape(sheet),
+        "xl/_rels/workbook.xml.rels": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>',
+        "xl/styles.xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs></styleSheet>',
+        "xl/worksheets/sheet1.xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>%s</cols><sheetData>%s</sheetData></worksheet>' % (widths, "".join(body)),
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+COURIER_TEXT_COLS = {"BARCODE NO", "RECEIVER PINCODE", "SENDER MOBILE NO", "RECEIVER MOBILE NO", "SENDER PINCODE", "RECEIVER ALT CONTACT", "BULK REFERENCE"}
+
+
+@route("POST", "/api/export/dispatch-xlsx")
+def export_dispatch_xlsx(db, params, q, body):
+    """India Post bulk-booking sheet (same columns as the courier CSV) for the selected dispatch orders. Every order needs a tracking ID."""
+    ids = [int(x) for x in (body.get("order_ids") or [])]
+    if not ids:
+        raise ApiError("select at least one order")
+    company = one(db, "SELECT * FROM company_profile WHERE id=1")
+    out_rows, missing = [], []
+    for oid in sorted(set(ids)):
+        r = one(db, ORDER_SELECT + " WHERE o.order_id=?", (oid,))
+        if not r:
+            continue
+        if not r["barcode"]:
+            missing.append(r["order_code"])
+            continue
+        a = one(db, "SELECT a.* FROM address a JOIN sales_order o ON o.address_id=a.address_id WHERE o.order_id=?", (oid,)) or {}
+        c = one(db, "SELECT * FROM customer WHERE customer_id=?", (r["customer_id"],))
+        weight = one(db, """SELECT SUM(k.weight_g * l.qty) AS w, COUNT(*) AS n, SUM(k.weight_g IS NULL) AS blank
+                            FROM sales_order_line l LEFT JOIN product_packaging k ON k.product_id=l.product_id WHERE l.order_id=?""", (oid,))
+        mat = one(db, "SELECT * FROM packing_material WHERE material_id=?", (r["packing_material_id"],)) if r["packing_material_id"] else None
+        if mat is None and r["packing"]:
+            mat = one(db, "SELECT * FROM packing_material WHERE material_key=?", (r["packing"],))
+        cod = r["payment_method"] == "COD"
+        amount = round(r["amount"] or 0, 2)
+        amount = int(amount) if amount == int(amount) else amount
+        out_rows.append({
+            "BARCODE NO": r["barcode"], "PHYSICAL WEIGHT": int(weight["w"]) if weight and weight["w"] and not weight["blank"] else "",
+            "REG": "FALSE", "OTP": "FALSE", "RECEIVER CITY": a.get("city") or "", "RECEIVER PINCODE": a.get("pincode") or "", "RECEIVER NAME": c["name"],
+            "RECEIVER ADD LINE 1": (a.get("line1") or "").replace("\n", " "), "RECEIVER ADD LINE 2": a.get("line2") or "", "RECEIVER ADD LINE 3": a.get("line3") or "",
+            "ACK": "FALSE", "SENDER MOBILE NO": company["mobile"], "RECEIVER MOBILE NO": c["mobile"],
+            "CODR/COD": "COD" if cod else "", "VALUE FOR CODR/COD": amount if cod else "", "DECLARED VALUE": amount,
+            "SHAPE OF ARTICLE": "NROL", "LENGTH": mat["length_cm"] if mat else "", "BREADTH/DIAMETER": mat["width_cm"] if mat else "", "HEIGHT": mat["height_cm"] if mat else "",
+            "PRIORITY FLAG": "FALSE", "SENDER NAME": company["name"], "SENDER CITY": company["city"], "SENDER STATE/UT": company["state"],
+            "SENDER PINCODE": company["pincode"], "RECEIVER STATE/UT": a.get("state") or "", "RECEIVER ALT CONTACT": c["alt_mobile"] or "",
+            "ALT ADDRESS FLAG": "FALSE", "BULK REFERENCE": r["order_code"],
+            "SENDER ADD LINE 1": company["address_line1"], "SENDER ADD LINE 2": company["address_line2"], "SENDER ADD LINE 3": company["address_line3"],
+        })
+    if missing:
+        raise ApiError("these orders have no tracking ID yet: " + ", ".join(missing))
+    if not out_rows:
+        raise ApiError("nothing to export")
+    table = [COURIER_HEADERS]
+    for i, line in enumerate(out_rows, start=1):
+        line["SERIAL NUMBER"] = i
+        table.append([line.get(h, "") for h in COURIER_HEADERS])
+    return Raw(make_xlsx(table, "Sales - Dispatch O_P", COURIER_TEXT_COLS),
+               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "dispatch_%s.xlsx" % today())
+
+
 # ====================== Finance ======================
 @route("GET", "/api/categories")
 def categories(db, params, q, body):

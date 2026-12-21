@@ -432,6 +432,28 @@ if pr.get("engine") == "local":
 else:
     check("pasted address has at least lines 1 and 2", bool(rr.get("address") and rr.get("address2")), str(rr))
 
+# ---------- India Post XLSX export of selected dispatch orders ----------
+import io, zipfile
+s, xm = call("POST", "packing-materials", {"material_key": "XBOX", "kind": "box", "length_cm": 15, "width_cm": 12, "height_cm": 10})
+xo = []
+for k, pay in enumerate(("COD", "PREPAID")):
+    s, o = call("POST", "orders", {"customer_name": f"Xl {k}", "mobile": f"911111120{k}", "alt_mobile": "9222222222", "payment_method": pay,
+                                   "address": {"line1": "Line one", "line2": "Line two", "line3": "Line three", "city": "Edappal", "state": "KERALA", "pincode": "679576"},
+                                   "items": [{"product_id": 8, "qty": 1, "amount": 300}]})
+    call("POST", f"orders/{o['order_id']}/edit", {"packing_material_id": xm["material_id"]})
+    call("POST", "orders/bulk-status", {"order_ids": [o["order_id"]], "status": "in_dispatch"})
+    xo.append(o)
+check("xlsx export refused while a tracking ID is missing", call("POST", "export/dispatch-xlsx", {"order_ids": [xo[0]["order_id"]]})[0] == 400)
+for k, o in enumerate(xo):
+    call("POST", f"orders/{o['order_id']}/tracking", {"barcode": f"XLS00000{k}"})
+req = urllib.request.Request(BASE + "/api/export/dispatch-xlsx", data=json.dumps({"order_ids": [o["order_id"] for o in xo]}).encode(), method="POST", headers={"Content-Type": "application/json"})
+with urllib.request.urlopen(req, timeout=60) as r:
+    xb = r.read(); xt = r.headers.get("Content-Type", "")
+zf = zipfile.ZipFile(io.BytesIO(xb))
+sheet = zf.read("xl/worksheets/sheet1.xml").decode()
+check("xlsx export is a workbook", "spreadsheetml.sheet" in xt and "SERIAL NUMBER" in sheet and "XLS000000" in sheet and "XLS000001" in sheet)
+check("xlsx has receiver address lines, packing size and COD only on COD", "Line three" in sheet and "679576" in sheet and sheet.count(">COD<") == 1 and "9222222222" in sheet)
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")
