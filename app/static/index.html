@@ -995,7 +995,7 @@ async function printLabels(orderId){
 /* ---------- Dispatch ---------- */
 VIEWS.dispatch=async v=>{
   await loadRef();
-  v.innerHTML=head('Packing & dispatch')+`<div class="card scan"><h2>Scan parcel</h2>
+  v.innerHTML=head('Packing & dispatch')+`<div class="card scan"><h2 style="display:flex;justify-content:space-between;align-items:center;gap:12px">Scan parcel <button id="snd_btn" class="b o" style="font-size:12px;padding:4px 10px" title="Warning beep when a scan fails. Click to turn it on or off." onclick="toggleSound()">${soundOn()?'🔊 Error sound on':'🔇 Error sound off'}</button></h2>
   <div class="scan2"><div><label>1 · Product ID <span class="mut">(barcode on the bill)</span></label><input id="s_o" placeholder="loading list…" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();scanProduct()}"></div>
   <div><label>2 · Tracking ID <span class="mut">(post office sticker)</span></label><input id="s_b" placeholder="Tracking ID" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();scanTracking()}"></div></div>
   <div id="s_msg" class="scanmsg"></div><div id="scan_pending"></div><div id="scan_recent"></div></div>
@@ -1216,7 +1216,24 @@ async function loadScanCache(){
   SCAN_CACHE=new Map(d.map(o=>[String(o.order_code).toUpperCase(),o]));SCAN_CACHE_READY=true;
   const s=document.getElementById('s_o');if(s)s.placeholder='scan here first';
 }
-function scanMsg(kind,html){const m=document.getElementById('s_msg');if(m)m.innerHTML=html?`<div class="${kind}">${html}</div>`:''}
+/* Warning sound for scan errors: a short double buzz made with the browser's own audio (no file needed). */
+let AUDIO_CTX=null;
+function soundOn(){return localStorage.getItem('scan_sound')!=='off'}
+function warnBeep(){
+  if(!soundOn())return;
+  try{
+    AUDIO_CTX=AUDIO_CTX||new (window.AudioContext||window.webkitAudioContext)();
+    const c=AUDIO_CTX;if(c.state==='suspended')c.resume();
+    [0,0.26].forEach(t=>{
+      const o=c.createOscillator(),g=c.createGain(),n=c.currentTime+t;
+      o.type='square';o.frequency.setValueAtTime(330,n);o.frequency.setValueAtTime(220,n+0.11);
+      g.gain.setValueAtTime(0.0001,n);g.gain.exponentialRampToValueAtTime(0.35,n+0.01);g.gain.setValueAtTime(0.35,n+0.19);g.gain.exponentialRampToValueAtTime(0.0001,n+0.22);
+      o.connect(g);g.connect(c.destination);o.start(n);o.stop(n+0.23);
+    });
+  }catch(e){}
+}
+function toggleSound(){localStorage.setItem('scan_sound',soundOn()?'off':'on');const b=document.getElementById('snd_btn');if(b)b.textContent=soundOn()?'🔊 Error sound on':'🔇 Error sound off';if(soundOn())warnBeep()}
+function scanMsg(kind,html){const m=document.getElementById('s_msg');if(m)m.innerHTML=html?`<div class="${kind}">${html}</div>`:'';if(kind==='warn'&&html)warnBeep()}
 function scanReset(){
   SCAN_ORDER=null;const o=document.getElementById('s_o'),t=document.getElementById('s_b');if(!o)return;
   o.value='';t.value='';o.focus();
