@@ -268,6 +268,37 @@ check("clear packing keeps weight", call("PUT", f"products/{pp['product_id']}", 
 check("set packing on existing row", call("PUT", f"products/{pp['product_id']}", {"packing_material_id": pm1["material_id"]})[0] == 200 and pk(pp["product_id"])[0] == "BOX-P")
 check("delete material clears products", call("POST", f"packing-materials/{pm1['material_id']}/delete", {})[0] == 200 and pk(pp["product_id"]) == (None, None))
 
+# ---------- split an order into parcels ----------
+def stock(pid): return next(p["stock"] for p in call("GET", "products")[1] if p["product_id"] == pid)
+s0, s5, s6 = stock(5), stock(5), stock(6)
+s, so = call("POST", "orders", {"customer_name": "Split T", "mobile": "9888888885", "payment_method": "COD",
+                                "items": [{"product_id": 5, "qty": 3, "amount": "100"}, {"product_id": 6, "qty": 1, "amount": "50"}]})
+sid, scode = so["order_id"], so["order_code"]
+st5, st6 = stock(5), stock(6)
+check("stock taken for 4 units", st5 == s5 - 3 and st6 == s6 - 1)
+sd = call("GET", f"orders/{sid}")[1]
+l5, l6 = sd["lines"][0]["line_id"], sd["lines"][1]["line_id"]
+check("split needs 2+ parcels", call("POST", f"orders/{sid}/split", {"groups": [[{"line_id": l5, "qty": 3}, {"line_id": l6, "qty": 1}]]})[0] == 400)
+check("split needs every unit placed", call("POST", f"orders/{sid}/split", {"groups": [[{"line_id": l5, "qty": 1}], [{"line_id": l6, "qty": 1}]]})[0] == 400)
+check("split rejects empty parcel", call("POST", f"orders/{sid}/split", {"groups": [[{"line_id": l5, "qty": 3}, {"line_id": l6, "qty": 1}], []]})[0] == 400)
+call("POST", "orders/bulk-status", {"order_ids": [sid], "status": "in_dispatch"})
+s, r = call("POST", f"orders/{sid}/split", {"groups": [[{"line_id": l5, "qty": 2}], [{"line_id": l5, "qty": 1}, {"line_id": l6, "qty": 1}]]})
+check("split ok, codes get -A -B", s == 200 and [x["order_code"] for x in r["orders"]] == [scode + "-A", scode + "-B"], str(r))
+a, b = (call("GET", f"orders/{x['order_id']}")[1] for x in r["orders"])
+check("parcel A keeps the original order id, qty 2, amount 66.67", a["order_id"] == sid and a["status"] == "in_dispatch" and len(a["lines"]) == 1 and a["lines"][0]["qty"] == 2 and a["lines"][0]["amount"] == 66.67, str(a["lines"]))
+check("parcel B has the rest, amount 33.33 + 50", b["status"] == "in_dispatch" and [(l["qty"], l["amount"]) for l in b["lines"]] == [(1, 33.33), (1, 50)] and b["customer"] == a["customer"], str(b["lines"]))
+check("amounts add up", round(sum(l["amount"] for l in a["lines"] + b["lines"]), 2) == 150)
+check("stock unchanged by split", stock(5) == st5 and stock(6) == st6)
+check("a split part cannot be split again", call("POST", f"orders/{sid}/split", {"groups": [[{"line_id": a["lines"][0]["line_id"], "qty": 1}], [{"line_id": a["lines"][0]["line_id"], "qty": 1}]]})[0] == 400)
+check("scan works on a part code", call("POST", "scan", {"barcode": "EL700000001IN", "order_code": scode + "-A"})[0] == 200 and call("GET", f"orders/{sid}")[1]["status"] == "dispatched")
+check("order B still in dispatch", call("GET", f"orders/{b['order_id']}")[1]["status"] == "in_dispatch")
+check("deleting part B gives back only its stock", call("POST", f"orders/{b['order_id']}/delete", {"confirm": scode + "-B"})[0] == 200 and stock(5) == st5 + 1 and stock(6) == st6 + 1)
+check("shipped order cannot be split", call("POST", f"orders/{sid}/split", {"groups": [[{"line_id": 1, "qty": 1}], [{"line_id": 1, "qty": 1}]]})[0] == 400)
+s, so2 = call("POST", "orders", {"customer_name": "Split N", "mobile": "9888888886", "payment_method": "COD", "items": [{"product_id": 7, "qty": 2}]})
+l7 = call("GET", f"orders/{so2['order_id']}")[1]["lines"][0]["line_id"]
+s, r2 = call("POST", f"orders/{so2['order_id']}/split", {"suffix": "numbers", "groups": [[{"line_id": l7, "qty": 1}], [{"line_id": l7, "qty": 1}]]})
+check("numbered suffix -1 -2 from a new order", s == 200 and [x["order_code"] for x in r2["orders"]] == [so2["order_code"] + "-1", so2["order_code"] + "-2"], str(r2))
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")

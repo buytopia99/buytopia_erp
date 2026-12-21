@@ -494,6 +494,92 @@ def order_delete(db, params, q, body):
     return {"deleted": code, "returns_removed": n}
 
 
+SPLIT_CODE_RE = re.compile(r"-(?:[A-Z]|\d{1,2})$")
+
+
+@route("POST", r"/api/orders/(?P<id>\d+)/split")
+def order_split(db, params, q, body):
+    """Split an order that has more than one unit into several orders (parcels).
+    body: {groups: [[{line_id, qty}, ...], ...], suffix: 'letters'|'numbers'}. Every unit must be in exactly one group.
+    The first group keeps this order (its code gets the first suffix); the others become new orders with the same customer,
+    address, payment and date. Codes become ORD-000014-A, ORD-000014-B ... (or -1, -2 ...)."""
+    oid = int(params["id"])
+    o = one(db, "SELECT * FROM sales_order WHERE order_id=?", (oid,))
+    if not o:
+        raise ApiError("order not found", 404)
+    if o["status"] not in ("new", "in_dispatch", "label_printed"):
+        raise ApiError(f"an order that is {o['status'].replace('_', ' ')} cannot be split")
+    if one(db, "SELECT 1 AS x FROM shipment WHERE order_id=?", (oid,)) or one(db, "SELECT 1 AS x FROM return_order WHERE order_id=?", (oid,)):
+        raise ApiError("this order already has a tracking ID or a return, so it cannot be split")
+    if SPLIT_CODE_RE.search(o["order_code"]):
+        raise ApiError(f"{o['order_code']} is already a split part")
+    lines = {l["line_id"]: l for l in rows(db, "SELECT * FROM sales_order_line WHERE order_id=? ORDER BY line_id", (oid,))}
+    groups = body.get("groups")
+    if not isinstance(groups, list) or not 2 <= len(groups) <= 26:
+        raise ApiError("split into between 2 and 26 parcels")
+    used = {k: 0 for k in lines}
+    clean = []
+    for g in groups:
+        part = []
+        for it in (g or []):
+            lid, qty = int(to_num(it.get("line_id"), -1)), int(to_num(it.get("qty"), 0))
+            if lid not in lines or qty <= 0:
+                raise ApiError("invalid item in a parcel")
+            used[lid] += qty
+            part.append((lid, qty))
+        if not part:
+            raise ApiError("every parcel needs at least one item")
+        clean.append(part)
+    if any(used[k] != lines[k]["qty"] for k in lines):
+        raise ApiError("every unit of the order must be placed in exactly one parcel")
+    letters = body.get("suffix", "letters") != "numbers"
+    base = o["order_code"]
+    codes = [f"{base}-{chr(65 + i) if letters else i + 1}" for i in range(len(clean))]
+    for c in codes:
+        if one(db, "SELECT 1 AS x FROM sales_order WHERE order_code=?", (c,)):
+            raise ApiError(f"order ID {c} already exists")
+    # share amount and cost of each line over the parcels that contain it; the last parcel takes the rounding remainder
+    share = [dict() for _ in clean]
+    for lid, l in lines.items():
+        holders = [i for i, part in enumerate(clean) if any(x[0] == lid for x in part)]
+        left_a, left_c = l["amount"], l["cost"]
+        for n, i in enumerate(holders):
+            qty = sum(x[1] for x in clean[i] if x[0] == lid)
+            if n == len(holders) - 1:
+                a, c = round(left_a, 2), round(left_c, 2)
+            else:
+                a, c = round(l["amount"] * qty / l["qty"], 2), round(l["cost"] * qty / l["qty"], 2)
+                left_a, left_c = left_a - a, left_c - c
+            share[i][lid] = (qty, a, c)
+    moved_on = (o["ordered_at"] or today())[:10]
+    new_status = "in_dispatch" if o["status"] == "label_printed" else o["status"]   # the printed label has the old order ID
+    db.execute("DELETE FROM stock_movement WHERE ref_table='sales_order' AND ref_id=? AND movement_type='sale'", (oid,))
+    result = []
+    for i, part in enumerate(clean):
+        if i == 0:
+            target = oid
+            db.execute("UPDATE sales_order SET order_code=?, status=? WHERE order_id=?", (codes[0], new_status, oid))
+            for lid in lines:
+                if lid not in share[0]:
+                    db.execute("DELETE FROM sales_order_line WHERE line_id=?", (lid,))
+            for lid, (qty, a, c) in share[0].items():
+                db.execute("UPDATE sales_order_line SET qty=?, amount=?, cost=? WHERE line_id=?", (qty, a, c, lid))
+        else:
+            note = ((o["notes"] + " · ") if o["notes"] else "") + f"split from {base}"
+            cur = db.execute("""INSERT INTO sales_order (order_code, customer_id, address_id, ordered_at, payment_method, service_id, batch_id, bill_file, status, notes)
+                                VALUES (?,?,?,?,?,?,?,?,?,?)""", (codes[i], o["customer_id"], o["address_id"], o["ordered_at"], o["payment_method"],
+                                                                  o["service_id"], o["batch_id"], o["bill_file"], new_status, note))
+            target = cur.lastrowid
+            for lid, (qty, a, c) in share[i].items():
+                db.execute("INSERT INTO sales_order_line (order_id, product_id, qty, amount, cost) VALUES (?,?,?,?,?)",
+                           (target, lines[lid]["product_id"], qty, a, c))
+        for lid, (qty, a, c) in share[i].items():
+            db.execute("INSERT INTO stock_movement (product_id, moved_on, qty_change, movement_type, ref_table, ref_id) VALUES (?,?,?,?,?,?)",
+                       (lines[lid]["product_id"], moved_on, -qty, "sale", "sales_order", target))
+        result.append({"order_id": target, "order_code": codes[i]})
+    return {"orders": result, "status": new_status}
+
+
 @route("POST", "/api/orders/bulk-delete")
 def orders_bulk_delete(db, params, q, body):
     """Delete several orders at once. The caller must type DELETE <count>. All or nothing."""
