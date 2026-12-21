@@ -259,32 +259,26 @@ def product_update(db, params, q, body):
 
 # ====================== Packing materials (boxes and covers) ======================
 def _pm_values(body, existing=None):
-    """Validate and normalise a packing material. Box: length x width x height. Cover (paper): x and y."""
+    """Validate and normalise a packing material (box or cover): unique ID, length x width x height in cm, short note."""
     e = existing or {}
     key = str(body.get("material_key", e.get("material_key", "")) or "").strip().upper()
-    label = str(body.get("label", e.get("label", "")) or "").strip()
     kind = str(body.get("kind", e.get("kind", "")) or "").strip().lower()
+    note = str(body.get("note", e.get("note", "")) or "").strip()
     if not key:
         raise ApiError("'material_key' is required")
-    if not label:
-        raise ApiError("'label' is required")
     if kind not in ("box", "cover"):
         raise ApiError("type must be box or cover")
     dims = {}
-    names = ("length_cm", "width_cm", "height_cm") if kind == "box" else ("x_cm", "y_cm")
-    for n in ("length_cm", "width_cm", "height_cm", "x_cm", "y_cm"):
-        if n not in names:
-            dims[n] = None
-            continue
+    for n, title in (("length_cm", "length"), ("width_cm", "width"), ("height_cm", "height")):
         v = body.get(n, e.get(n))
         if v in (None, ""):
-            raise ApiError(("length, width and height" if kind == "box" else "x and y") + f" are required for a {kind}")
+            raise ApiError(f"'{title}' is required")
         v = to_num(v, -1)
         if v <= 0:
-            raise ApiError(f"{n[:-3]} must be a number greater than 0")
+            raise ApiError(f"{title} must be a number greater than 0")
         dims[n] = v
     active = 1 if str(body.get("is_active", e.get("is_active", 1))) in ("1", "True", "true") else 0
-    return {"material_key": key, "label": label, "kind": kind, **dims, "is_active": active}
+    return {"material_key": key, "kind": kind, **dims, "note": note, "is_active": active}
 
 
 @route("GET", "/api/packing-materials")

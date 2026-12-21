@@ -38,13 +38,11 @@ CREATE TABLE product_packaging (
 CREATE TABLE packing_material (
     material_id  INTEGER PRIMARY KEY,
     material_key TEXT NOT NULL UNIQUE,
-    label        TEXT NOT NULL,
     kind         TEXT NOT NULL CHECK (kind IN ('box', 'cover')),
-    length_cm    NUMERIC CHECK (length_cm >= 0),
-    width_cm     NUMERIC CHECK (width_cm >= 0),
-    height_cm    NUMERIC CHECK (height_cm >= 0),
-    x_cm         NUMERIC CHECK (x_cm >= 0),
-    y_cm         NUMERIC CHECK (y_cm >= 0),
+    length_cm    NUMERIC NOT NULL CHECK (length_cm > 0),
+    width_cm     NUMERIC NOT NULL CHECK (width_cm > 0),
+    height_cm    NUMERIC NOT NULL CHECK (height_cm > 0),
+    note         TEXT,
     is_active    INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
 );
 
