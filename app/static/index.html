@@ -1256,7 +1256,7 @@ async function activateBatch(id){await act(async()=>{await api(`batches/${id}/ac
 /* ---------- Tracking ---------- */
 VIEWS.tracking=async v=>{
   await loadRef();
-  v.innerHTML=head('Tracking','<button class="b o" onclick="importForm()">Import status CSV</button>')+`<div class="card">${fbar('tr',[
+  v.innerHTML=head('Tracking','<button class="b o" onclick="copyUndelivered()">Copy undelivered tracking IDs</button><button class="b o" onclick="importForm()">Import status CSV</button>')+`<div class="card">${fbar('tr',[
    {k:'q',label:'Search',ph:'barcode, order, customer, destination',w:'240px'},{k:'from',label:'Booked from',type:'date'},{k:'to',label:'Booked to',type:'date'},
    {k:'status',label:'Status',type:'select',opts:[['','All'],['Delivered','Delivered'],['Not Delivered','Not Delivered'],['In Transit','In Transit']]},
    {k:'service_id',label:'Parcel type',type:'select',opts:optsFrom(SERVICES,'service_id','name','All')},
@@ -1271,6 +1271,17 @@ async function loadShip(){
   fsum('tr',`${d.length} parcels · `+Object.entries(c).map(([k,n])=>k+' '+n).join(' · ')+more('tr',d.length,300));
   listTable('tr',[{h:'Barcode',f:r=>esc(r.barcode)},{h:'Booked',f:r=>esc(r.booked_on||''),s:r=>r.booked_on||''},{h:'Order',f:r=>esc(r.order_code||''),s:r=>r.order_code||''},{h:'Customer',f:r=>esc(r.customer||''),s:r=>r.customer||''},{h:'Destination',f:r=>esc(r.destination_office||''),s:r=>r.destination_office||''},
    {h:'Status',f:r=>r.current_status?tag(r.current_status):'',s:r=>r.current_status||''},{h:'Last event',f:r=>esc(r.last_event_text||'')}],d,r=>`class="click" onclick="shipEvents(${r.shipment_id},'${esc(r.barcode)}')"`,'tracking');
+}
+async function copyUndelivered(){
+  await act(async()=>{
+    const r=await api('shipments/undelivered-ids');
+    if(!r.count){toast('No undelivered tracking IDs',true);return}
+    let ok=false;
+    try{await navigator.clipboard.writeText(r.text);ok=true}catch(e){}
+    if(ok){toast(r.count+' tracking IDs copied (everything except Delivered)');return}
+    modal(`<h2>${r.count} undelivered tracking IDs</h2><p class="mut">Your browser did not allow automatic copy. Select the text and copy it.</p><textarea id="cp_t" rows="6" readonly>${esc(r.text)}</textarea><div class="bar"><button class="b g" onclick="document.getElementById('cp_t').select();document.execCommand('copy');toast('Copied')">Copy</button><button class="b o" onclick="closeModal()">Close</button></div>`);
+    document.getElementById('cp_t').select();
+  });
 }
 async function shipEvents(id,code){
   await act(async()=>{const e=await api(`shipments/${id}/events`);

@@ -1056,6 +1056,16 @@ def scans(db, params, q, body):
                        ORDER BY s.scan_id DESC LIMIT 100""")
 
 
+@route("GET", "/api/shipments/undelivered-ids")
+def shipments_undelivered_ids(db, params, q, body):
+    """Tracking IDs of every parcel that is not delivered yet (anything with a status other than Delivered, or no status), oldest first."""
+    r = rows(db, """SELECT s.barcode FROM shipment s LEFT JOIN sales_order o ON o.order_id=s.order_id
+                    WHERE LOWER(TRIM(COALESCE(s.current_status,''))) <> 'delivered' AND COALESCE(o.status,'') <> 'delivered'
+                    ORDER BY COALESCE(s.booked_on,''), s.shipment_id""")
+    ids = [x["barcode"] for x in r if x["barcode"]]
+    return {"count": len(ids), "text": ", ".join(ids)}
+
+
 @route("GET", "/api/shipments")
 def shipments(db, params, q, body):
     where, args = [], []

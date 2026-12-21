@@ -454,6 +454,13 @@ sheet = zf.read("xl/worksheets/sheet1.xml").decode()
 check("xlsx export is a workbook", "spreadsheetml.sheet" in xt and "SERIAL NUMBER" in sheet and "XLS000000" in sheet and "XLS000001" in sheet)
 check("xlsx has receiver address lines, packing size and COD only on COD", "Line three" in sheet and "679576" in sheet and sheet.count(">COD<") == 1 and "9222222222" in sheet)
 
+# ---------- copy undelivered tracking IDs ----------
+s, ud = call("GET", "shipments/undelivered-ids")
+alls = call("GET", "shipments?limit=5000")[1]
+ids_ud = ud["text"].split(", ") if ud["text"] else []
+check("undelivered list has no delivered parcel", s == 200 and ud["count"] == len(ids_ud) and all(x["barcode"] not in ids_ud for x in alls if (x["current_status"] or "").lower() == "delivered"))
+check("undelivered list keeps other statuses", all(x["barcode"] in ids_ud for x in alls if (x["current_status"] or "").lower() not in ("delivered",) and x["order_code"] is None or (x["current_status"] or "").lower() in ("not delivered", "in transit")))
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")
