@@ -351,6 +351,45 @@ pa = call("POST", f"orders/{a1['order_id']}/split", {"groups": [[{"line_id": la1
 pb = call("POST", f"orders/{a2['order_id']}/split", {"groups": [[{"line_id": la2, "qty": 1}], [{"line_id": la2, "qty": 1}]]})[1]["orders"]
 check("parts of different orders refused", call("POST", "orders/merge", {"order_ids": [pa[0]["order_id"], pb[1]["order_id"]]})[0] == 400)
 
+# ---------- edit an order completely ----------
+def estock(pid): return next(p["stock"] for p in call("GET", "products")[1] if p["product_id"] == pid)
+s, eo = call("POST", "orders", {"customer_name": "Edit T", "mobile": "9111111101", "payment_method": "COD",
+                                "address": {"line1": "Old house", "city": "Oldtown", "state": "KERALA", "pincode": "679322"},
+                                "items": [{"product_id": 5, "qty": 2}, {"product_id": 6, "qty": 1}]})
+eid = eo["order_id"]; e5, e6, e7 = estock(5), estock(6), estock(7)
+ed = call("GET", f"orders/{eid}")[1]
+call("POST", "orders/bulk-status", {"order_ids": [eid], "status": "in_dispatch"})
+call("POST", "orders/bulk-status", {"order_ids": [eid], "status": "label_printed"})
+s, r = call("POST", f"orders/{eid}/edit", {"customer_name": "Edited Name", "mobile": "91111 11102", "alt_mobile": "9222222202",
+            "address": {"line1": "New house", "city": "Newtown", "state": "KERALA", "pincode": "679576"},
+            "payment_method": "PREPAID", "notes": "edited", "ordered_at": "2026-12-01",
+            "items": [{"line_id": ed["lines"][0]["line_id"], "product_id": 5, "qty": 3, "amount": "600"}, {"product_id": 7, "qty": 1, "amount": ""}]})
+check("edit ok and label must be reprinted", s == 200 and r["label_reprint"] and r["status"] == "in_dispatch", str(r))
+ed2 = call("GET", f"orders/{eid}")[1]
+check("customer and address edited", ed2["customer"] == "Edited Name" and ed2["mobile"] == "9111111102" and ed2["address"]["line1"] == "New house" and ed2["address"]["pincode"] == "679576", str(ed2["address"]))
+check("payment, date and notes edited", ed2["payment_method"] == "PREPAID" and ed2["ordered_at"].startswith("2026-12-01") and ed2["notes"] == "edited")
+check("items replaced with amounts", sorted((l["product_id"], l["qty"], l["amount"]) for l in ed2["lines"]) == [(5, 3, 600), (7, 1, 249)], str(ed2["lines"]))
+check("stock follows the edit", estock(5) == e5 - 1 and estock(6) == e6 + 1 and estock(7) == e7 - 1)
+check("notes-only edit keeps the label", call("POST", f"orders/{eid}/edit", {"notes": "again"})[1]["label_reprint"] is False)
+check("edit with no products refused", call("POST", f"orders/{eid}/edit", {"items": []})[0] == 400)
+check("edit with bad qty refused", call("POST", f"orders/{eid}/edit", {"items": [{"product_id": 5, "qty": 0}]})[0] == 400)
+check("edit with bad date refused", call("POST", f"orders/{eid}/edit", {"ordered_at": "yesterday"})[0] == 400)
+# mobile of another customer moves the order to that customer
+s, other = call("POST", "orders", {"customer_name": "Other Cust", "mobile": "9111111103", "payment_method": "COD", "items": [{"product_id": 8, "qty": 1}]})
+check("mobile of another customer moves the order", call("POST", f"orders/{eid}/edit", {"mobile": "9111111103"})[0] == 200 and call("GET", f"orders/{eid}")[1]["customer"] == "Other Cust")
+
+# ---------- set / change / clear tracking ID from the dispatch table ----------
+s, to = call("POST", "orders", {"customer_name": "Track T", "mobile": "9111111104", "payment_method": "COD", "items": [{"product_id": 8, "qty": 1}]})
+tid = to["order_id"]
+call("POST", "orders/bulk-status", {"order_ids": [tid], "status": "in_dispatch"})
+check("set tracking dispatches the order", call("POST", f"orders/{tid}/tracking", {"barcode": "el910000001in"})[0] == 200 and call("GET", f"orders/{tid}")[1]["status"] == "dispatched")
+check("tracking stored in capitals", call("GET", f"orders/{tid}")[1]["shipments"][0]["barcode"] == "EL910000001IN")
+check("change tracking", call("POST", f"orders/{tid}/tracking", {"barcode": "EL910000002IN"})[0] == 200 and call("GET", f"orders/{tid}")[1]["shipments"][0]["barcode"] == "EL910000002IN")
+check("used tracking refused", call("POST", f"orders/{eid}/tracking", {"barcode": "EL910000002IN"})[0] == 400)
+check("bad tracking format refused", call("POST", f"orders/{eid}/tracking", {"barcode": "123"})[0] == 400)
+check("clear tracking reopens the order", call("POST", f"orders/{tid}/tracking", {"barcode": ""})[0] == 200 and call("GET", f"orders/{tid}")[1]["shipments"] == [] and call("GET", f"orders/{tid}")[1]["status"] == "in_dispatch")
+check("cleared barcode can be reused", call("POST", f"orders/{eid}/tracking", {"barcode": "EL910000002IN"})[0] == 200)
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")

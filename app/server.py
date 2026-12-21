@@ -352,7 +352,7 @@ def stock_adjust(db, params, q, body):
 
 
 # ====================== Orders ======================
-ORDER_SELECT = """SELECT o.order_id, o.order_code, o.ordered_at, o.payment_method, o.status, o.batch_id,
+ORDER_SELECT = """SELECT o.order_id, o.order_code, o.ordered_at, o.payment_method, o.status, o.batch_id, o.notes, o.service_id,
     c.customer_id, c.name AS customer, c.mobile, b.name AS batch, cs.name AS service,
     (SELECT SUM(amount) FROM sales_order_line WHERE order_id=o.order_id) AS amount,
     (SELECT SUM(cost) FROM sales_order_line WHERE order_id=o.order_id) AS cost,
@@ -502,6 +502,112 @@ def order_delete(db, params, q, body):
     return {"deleted": code, "returns_removed": n}
 
 
+@route("POST", r"/api/orders/(?P<id>\d+)/edit")
+def order_edit(db, params, q, body):
+    """Edit everything about an order except its order ID and status: customer details, address, payment, parcel type,
+    batch, date, notes and the products (qty and amount). Stock and COD amounts follow the new items."""
+    oid = int(params["id"])
+    o = one(db, "SELECT * FROM sales_order WHERE order_id=?", (oid,))
+    if not o:
+        raise ApiError("order not found", 404)
+    label_changed = False
+    # --- customer (details are shared by all orders of the customer; a mobile that belongs to another customer moves the order to them)
+    cid, aid = o["customer_id"], o["address_id"]
+    cust = one(db, "SELECT * FROM customer WHERE customer_id=?", (cid,))
+    if any(k in body for k in ("customer_name", "mobile", "alt_mobile")):
+        name = str(body.get("customer_name", cust["name"]) or "").strip()
+        mobile = re.sub(r"\D", "", str(body.get("mobile", cust["mobile"]) or ""))[-10:]
+        alt = re.sub(r"\D", "", str(body.get("alt_mobile", cust["alt_mobile"]) or ""))[-10:] or None
+        if not name or not mobile:
+            raise ApiError("customer name and mobile are required")
+        other = one(db, "SELECT * FROM customer WHERE mobile=? AND customer_id<>?", (mobile, cid))
+        if other:
+            cid, aid = other["customer_id"], None          # an existing customer owns that mobile: the order moves to them
+            label_changed = True
+        elif (name, mobile, alt) != (cust["name"], cust["mobile"], cust["alt_mobile"]):
+            db.execute("UPDATE customer SET name=?, mobile=?, alt_mobile=? WHERE customer_id=?", (name, mobile, alt, cid))
+            label_changed = True
+    # --- address (copied to a new row so other orders that share the old one are not changed)
+    if isinstance(body.get("address"), dict):
+        new = {k: (str(body["address"].get(k) or "").strip() or None) for k in ("line1", "line2", "line3", "city", "district", "state", "pincode")}
+        old = one(db, "SELECT * FROM address WHERE address_id=?", (aid,)) if aid else None
+        if (old is None and any(new.values())) or (old is not None and any((old.get(k) or None) != new[k] for k in new)):
+            if any(new.values()):
+                aid = db.execute("INSERT INTO address (customer_id, line1, line2, line3, city, district, state, pincode) VALUES (?,?,?,?,?,?,?,?)",
+                                 (cid, new["line1"], new["line2"], new["line3"], new["city"], new["district"], new["state"], new["pincode"])).lastrowid
+            else:
+                aid = None
+            label_changed = True
+    pay = body.get("payment_method", o["payment_method"])
+    if pay != o["payment_method"]:
+        if not one(db, "SELECT 1 AS x FROM payment_method WHERE code=?", (pay,)):
+            raise ApiError("unknown payment method")
+        label_changed = True
+    svc = body.get("service_id", o["service_id"])
+    svc = int(svc) if svc not in (None, "") else None
+    if svc is not None and not one(db, "SELECT 1 AS x FROM carrier_service WHERE service_id=?", (svc,)):
+        raise ApiError("unknown parcel type")
+    if svc != o["service_id"]:
+        label_changed = True
+    batch = body.get("batch_id", o["batch_id"])
+    batch = int(batch) if batch not in (None, "") else None
+    if batch is not None and not one(db, "SELECT 1 AS x FROM dispatch_batch WHERE batch_id=?", (batch,)):
+        raise ApiError("unknown batch")
+    ordered_at = o["ordered_at"]
+    if body.get("ordered_at"):
+        d = str(body["ordered_at"]).strip().replace("/", "-")
+        try:
+            datetime.strptime(d[:10], "%Y-%m-%d")
+        except ValueError:
+            raise ApiError("date must look like 2026-12-21")
+        ordered_at = d[:10] + (ordered_at[10:] if len(ordered_at) > 10 and len(d) == 10 else d[10:] or " 00:00:00")
+    notes = body.get("notes", o["notes"])
+    # --- items
+    new_total = None
+    if "items" in body:
+        if o["status"] in ("cancelled", "returned"):
+            raise ApiError(f"the products of a {o['status']} order cannot be changed")
+        items = body.get("items") or []
+        if not items:
+            raise ApiError("an order needs at least one product")
+        old_lines = {l["line_id"]: l for l in rows(db, "SELECT * FROM sales_order_line WHERE order_id=?", (oid,))}
+        new_lines = []
+        for it in items:
+            prod = one(db, "SELECT * FROM product WHERE product_id=?", (int(to_num(it.get("product_id"), -1)),))
+            if not prod:
+                raise ApiError("unknown product")
+            qty = int(to_num(it.get("qty"), 0))
+            if qty <= 0:
+                raise ApiError("quantity must be at least 1")
+            amount = to_num(it.get("amount"), prod["selling_price"] * qty) if it.get("amount") not in (None, "") else prod["selling_price"] * qty
+            if amount < 0:
+                raise ApiError("amount cannot be negative")
+            prev = old_lines.get(int(to_num(it.get("line_id"), -1)))
+            cost = (prev["cost"] / prev["qty"] * qty) if prev and prev["product_id"] == prod["product_id"] else prod["standard_cost"] * qty
+            new_lines.append((prod["product_id"], qty, round(amount, 2), round(cost, 2)))
+        shape = lambda ls: sorted((a, b, c) for a, b, c, *_ in ls)
+        if shape(new_lines) != shape([(l["product_id"], l["qty"], l["amount"]) for l in old_lines.values()]):
+            label_changed = True
+        db.execute("DELETE FROM sales_order_line WHERE order_id=?", (oid,))
+        db.execute("DELETE FROM stock_movement WHERE ref_table='sales_order' AND ref_id=? AND movement_type='sale'", (oid,))
+        moved_on = (o["ordered_at"] or today())[:10]
+        for pid, qty, amount, cost in new_lines:
+            db.execute("INSERT INTO sales_order_line (order_id, product_id, qty, amount, cost) VALUES (?,?,?,?,?)", (oid, pid, qty, amount, cost))
+            db.execute("INSERT INTO stock_movement (product_id, moved_on, qty_change, movement_type, ref_table, ref_id) VALUES (?,?,?,?,?,?)",
+                       (pid, moved_on, -qty, "sale", "sales_order", oid))
+        new_total = round(sum(x[2] for x in new_lines), 2)
+    status = o["status"]
+    if status == "label_printed" and label_changed:
+        status = "in_dispatch"             # what is printed on the label changed, so it has to be printed again
+    db.execute("""UPDATE sales_order SET customer_id=?, address_id=?, payment_method=?, service_id=?, batch_id=?, ordered_at=?, notes=?, status=? WHERE order_id=?""",
+               (cid, aid, pay, svc, batch, ordered_at, notes, status, oid))
+    ships = rows(db, "SELECT shipment_id FROM shipment WHERE order_id=?", (oid,))
+    if len(ships) == 1:
+        total = new_total if new_total is not None else one(db, "SELECT SUM(amount) AS a FROM sales_order_line WHERE order_id=?", (oid,))["a"]
+        db.execute("UPDATE shipment SET cod_amount=?, service_id=? WHERE shipment_id=?", (total if pay == "COD" else None, svc, ships[0]["shipment_id"]))
+    return {"ok": True, "status": status, "label_reprint": status != o["status"]}
+
+
 SPLIT_CODE_RE = re.compile(r"-(?:[A-Z]|\d{1,2})$")
 
 
@@ -649,6 +755,36 @@ def order_merge(db, params, q, body):
         db.execute("INSERT INTO stock_movement (product_id, moved_on, qty_change, movement_type, ref_table, ref_id) VALUES (?,?,?,?,?,?)",
                    (l["product_id"], moved_on, -l["qty"], "sale", "sales_order", target["order_id"]))
     return {"order_id": target["order_id"], "order_code": code, "merged": len(parts), "status": status}
+
+
+@route("POST", r"/api/orders/(?P<id>\d+)/tracking")
+def order_tracking(db, params, q, body):
+    """Set, change or clear the tracking ID of an order (the Packing & dispatch table). Setting one dispatches the order."""
+    oid = int(params["id"])
+    o = one(db, "SELECT * FROM sales_order WHERE order_id=?", (oid,))
+    if not o:
+        raise ApiError("order not found", 404)
+    bc = str(body.get("barcode") or "").strip().upper()
+    cur = one(db, "SELECT * FROM shipment WHERE order_id=? ORDER BY shipment_id LIMIT 1", (oid,))
+    if not bc:
+        if cur:
+            db.execute("DELETE FROM packing_scan WHERE tracking_barcode=?", (cur["barcode"],))
+            db.execute("DELETE FROM shipment WHERE shipment_id=?", (cur["shipment_id"],))
+            if o["status"] == "dispatched":
+                db.execute("UPDATE sales_order SET status='in_dispatch' WHERE order_id=?", (oid,))
+        return {"ok": True, "barcode": None}
+    if cur and cur["barcode"] == bc:
+        return {"ok": True, "barcode": bc}
+    if not cur:
+        scan(db, {}, {}, {"barcode": bc, "order_code": o["order_code"]})
+        return {"ok": True, "barcode": bc}
+    if not re.fullmatch(r"[A-Z]{2}\d{9}IN", bc):
+        raise ApiError("tracking ID must look like EL123456789IN or CL123456789IN")
+    if one(db, "SELECT 1 AS x FROM shipment WHERE barcode=?", (bc,)) or one(db, "SELECT 1 AS x FROM packing_scan WHERE tracking_barcode=?", (bc,)):
+        raise ApiError(f"tracking ID {bc} is already used")
+    db.execute("UPDATE shipment SET barcode=? WHERE shipment_id=?", (bc, cur["shipment_id"]))
+    db.execute("UPDATE packing_scan SET tracking_barcode=? WHERE tracking_barcode=?", (bc, cur["barcode"]))
+    return {"ok": True, "barcode": bc}
 
 
 @route("POST", "/api/orders/bulk-delete")

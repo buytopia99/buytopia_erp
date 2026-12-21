@@ -318,10 +318,48 @@ async function orderDetail(id){
     <div class="bar">
      <select id="ns">${['new','in_dispatch','label_printed','packed','dispatched','delivered','cancelled'].map(s=>`<option value="${s}" ${s===o.status?'selected':''}>${s.replace(/_/g,' ')}</option>`).join('')}</select>
      <button class="b" onclick="setStatus(${o.order_id})">Update status</button>
+     <button class="b g" onclick="editOrderForm(${o.order_id})">Edit order</button>
      <button class="b o" onclick="returnForm(${o.order_id})">Record return</button>
      <button class="b o" onclick="printLabels(${o.order_id})">Print label</button>
      <button class="b o" onclick="closeModal()">Close</button>
      <button class="b" style="background:#b3261e;color:#fff;margin-left:auto" onclick="deleteOrderForm(${o.order_id})">Delete order</button></div>`);
+  });
+}
+function editItemRow(l){
+  const opts=PRODUCTS.filter(p=>p.is_active||p.product_id===l.product_id).map(p=>`<option value="${p.product_id}" data-price="${p.selling_price}" ${p.product_id===l.product_id?'selected':''}>${esc(p.name)} (stock ${p.stock})</option>`).join('');
+  return `<div class="it" data-line="${l.line_id||''}"><select class="ip" onchange="itemPrice(this)">${opts}</select><input class="iq" type="number" min="1" value="${l.qty}" oninput="itemPrice(this)"><input class="ia" type="number" step="0.01" value="${l.amount}" placeholder="Amount"><button class="b o s" onclick="this.parentNode.remove()">✕</button></div>`;
+}
+async function editOrderForm(id){
+  await act(async()=>{
+    await loadRef();
+    const [o,batches]=await Promise.all([api('orders/'+id),api('batches')]);
+    const c=await api('customers/'+o.customer_id);
+    const a=o.address||{},locked=['cancelled','returned'].includes(o.status);
+    modal(`<h2>Edit order ${esc(o.order_code)} ${tag(o.status)}</h2>
+    <p class="mut">The order ID and status stay as they are. Customer name and mobile belong to the customer, so they change for all of this customer's orders. If you type the mobile of another customer, the order moves to that customer.</p>
+    <div class="row"><div><label>Customer name *</label><input id="e_name" value="${esc(c.name)}"></div><div><label>Mobile *</label><input id="e_mob" inputmode="numeric" value="${esc(c.mobile)}"></div><div><label>Alternate mobile</label><input id="e_alt" value="${esc(c.alt_mobile||'')}"></div></div>
+    <div class="row"><div style="grid-column:1/-1"><label>Address</label><input id="e_a1" value="${esc(a.line1||'')}" placeholder="Line 1"></div></div>
+    <div class="row"><div><label>Line 2</label><input id="e_a2" value="${esc(a.line2||'')}"></div><div><label>Line 3</label><input id="e_a3" value="${esc(a.line3||'')}"></div></div>
+    <div class="row"><div><label>City / post office</label><input id="e_city" value="${esc(a.city||'')}"></div><div><label>State</label><input id="e_state" value="${esc(a.state||'')}"></div><div><label>Pincode</label><input id="e_pin" inputmode="numeric" value="${esc(a.pincode||'')}"></div></div>
+    <div class="row"><div><label>Order date</label><input id="e_date" type="date" value="${esc((o.ordered_at||'').slice(0,10))}"></div>
+     <div><label>Payment</label><select id="e_pay"><option ${o.payment_method==='COD'?'selected':''}>COD</option><option ${o.payment_method==='PREPAID'?'selected':''}>PREPAID</option></select></div>
+     <div><label>Parcel type</label><select id="e_svc"><option value="">—</option>${SERVICES.map(s=>`<option value="${s.service_id}" ${s.service_id===o.service_id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></div>
+     <div><label>Batch</label><select id="e_batch"><option value="">—</option>${batches.map(b=>`<option value="${b.batch_id}" ${b.batch_id===o.batch_id?'selected':''}>${esc(b.name)}</option>`).join('')}</select></div></div>
+    <label>Products (amount may be edited for bundle prices)</label>
+    ${locked?`<p class="mut">The products of a ${esc(o.status)} order cannot be changed.</p>`:`<div id="items" class="items">${o.lines.map(editItemRow).join('')}</div><button class="b o s" onclick="addItem()">+ Add product</button>`}
+    <div class="row" style="margin-top:12px"><div style="grid-column:1/-1"><label>Notes</label><input id="e_notes" value="${esc(o.notes||'')}"></div></div>
+    ${o.status==='label_printed'?'<p class="mut">If you change the customer, address, payment or products, the label must be printed again, so the order goes back to “in dispatch”.</p>':''}
+    ${o.shipments.length?'<p class="mut">This order already has a tracking ID; the COD amount on it follows the new total.</p>':''}
+    <div class="bar"><button class="b g" onclick="saveOrderEdit(${o.order_id},${locked})">Save changes</button><button class="b o" onclick="orderDetail(${o.order_id})">Cancel</button></div>`);
+  });
+}
+async function saveOrderEdit(id,locked){
+  await act(async()=>{
+    const body={customer_name:val('e_name'),mobile:val('e_mob'),alt_mobile:val('e_alt'),payment_method:val('e_pay'),service_id:val('e_svc'),batch_id:val('e_batch'),notes:val('e_notes'),ordered_at:val('e_date'),
+      address:{line1:val('e_a1'),line2:val('e_a2'),line3:val('e_a3'),city:val('e_city'),state:val('e_state'),pincode:val('e_pin')}};
+    if(!locked)body.items=[...document.querySelectorAll('#items .it')].map(r=>({line_id:r.dataset.line||null,product_id:+r.querySelector('.ip').value,qty:+r.querySelector('.iq').value,amount:r.querySelector('.ia').value}));
+    const r=await api('orders/'+id+'/edit','POST',body);
+    closeModal();toast('Order saved'+(r.label_reprint?' · label must be printed again':''));route();
   });
 }
 async function deleteOrderForm(id){
@@ -872,6 +910,7 @@ async function loadDispatch(){
   const f=fvals('dq'),q=fqs('dq');
   const data=await api('orders?limit=2000&'+(f.status?'':'statuses=in_dispatch,label_printed&')+q);
   const have=new Set(data.map(r=>r.order_id));[...SEL.dq].forEach(i=>have.has(i)||SEL.dq.delete(i));
+  Object.keys(DQ_EDIT).forEach(k=>have.has(+k)||delete DQ_EDIT[k]);
   const np=data.filter(r=>r.status==='in_dispatch').length;
   fsum('dq',`${data.length} orders · ${np} waiting for label · ${data.length-np} label printed · ${data.reduce((a,r)=>a+(r.qty||0),0)} items · ${inr(data.reduce((a,r)=>a+(r.amount||0),0))}`);
   window._dqData=data;
@@ -882,7 +921,7 @@ async function loadDispatch(){
    {h:'Items',f:r=>esc(r.items)},{h:'Qty',n:1,f:r=>r.qty||0,s:r=>r.qty||0},
    {h:'Amount',n:1,f:r=>inr(r.amount),s:r=>r.amount},{h:'Pay',f:r=>esc(r.payment_method),s:r=>r.payment_method},
    {h:'Packing',f:r=>r.packing?esc(r.packing):'',s:r=>r.packing||'',x:r=>r.packing||''},
-   {h:'Tracking ID',f:r=>r.barcode?esc(r.barcode):'<span class="mut">—</span>',s:r=>r.barcode||'',x:r=>r.barcode||''},
+   {h:'Tracking ID',f:r=>`<input class="trk" value="${esc(DQ_EDIT[r.order_id]??r.barcode??'')}" placeholder="EL123456789IN" autocomplete="off" oninput="dqEdit(${r.order_id},this)" style="width:150px;font-family:monospace">`,s:r=>DQ_EDIT[r.order_id]??r.barcode??'',x:r=>r.barcode||''},
    {h:'Status',f:r=>tag(r.status),s:r=>r.status},
    {h:'',f:r=>(r.qty||0)>1&&!/-(?:[A-Z]|\d{1,2})$/.test(r.order_code)?`<button class="b o s" onclick="splitForm(${r.order_id})">Split</button>`:''}],data,null,'dispatch_queue',{set:SEL.dq,key:r=>r.order_id,after:dispatchBar});
   dispatchBar();
@@ -939,6 +978,36 @@ async function splitSave(){
     if(document.getElementById('dq')){loadDispatch();if(typeof loadScanCache==='function')loadScanCache()}else route();
   });
 }
+let DQ_EDIT={};   // order_id -> tracking ID typed in the queue table, not saved yet
+function dqEdit(id,el){
+  el.value=el.value.toUpperCase().replace(/\s+/g,'');
+  const row=(window._dqData||[]).find(r=>r.order_id===id);
+  if(el.value===(row&&row.barcode||''))delete DQ_EDIT[id];else DQ_EDIT[id]=el.value;
+  el.style.outline='';dqSaveState();
+}
+function dqSaveState(){
+  const n=Object.keys(DQ_EDIT).length,b=document.getElementById('dq_save'),d=document.getElementById('dq_discard');
+  if(b){b.disabled=!n;b.textContent=n?`Save tracking IDs (${n})`:'Save tracking IDs'}
+  if(d)d.style.display=n?'':'none';
+}
+function dqDiscard(){DQ_EDIT={};loadDispatch()}
+async function dqSave(){
+  const ids=Object.keys(DQ_EDIT).map(Number),bad=[];
+  const seen=new Map();
+  ids.forEach(id=>{const v=DQ_EDIT[id];if(v&&!/^[A-Z]{2}\d{9}IN$/.test(v))bad.push(id);else if(v){if(seen.has(v))bad.push(id,seen.get(v));seen.set(v,id)}});
+  if(bad.length){
+    document.querySelectorAll('#dq input.trk').forEach(el=>{if(bad.includes(+el.getAttribute('oninput').match(/dqEdit\((\d+)/)[1]))el.style.outline='2px solid #b3261e'});
+    toast('Some tracking IDs are not valid (like EL123456789IN) or are repeated. They are outlined in red.',true);return;
+  }
+  const btn=document.getElementById('dq_save');if(btn){btn.disabled=true;btn.textContent='Saving…'}
+  let ok=0;const fail=[];
+  for(const id of ids){
+    try{await api('orders/'+id+'/tracking','POST',{barcode:DQ_EDIT[id]});delete DQ_EDIT[id];ok++}
+    catch(e){const r=(window._dqData||[]).find(x=>x.order_id===id);fail.push((r?r.order_code:id)+': '+e.message)}
+  }
+  toast((ok?ok+' tracking ID(s) saved. ':'')+(fail.length?'Not saved: '+fail.join(' · '):''),!!fail.length);
+  await loadDispatch();if(typeof loadScanCache==='function')loadScanCache();
+}
 const SPLIT_RE=/-(?:[A-Z]|\d{1,2})$/;
 function mergeCheck(){ // returns '' when the selected rows can be merged, else the reason
   const rows=(window._dqData||[]).filter(r=>SEL.dq.has(r.order_id));
@@ -958,7 +1027,8 @@ function dispatchBar(){
   const h=document.getElementById('dq_bar');if(!h)return;
   const n=SEL.dq.size,all=(window._dqData||[]).length,mwhy=n?mergeCheck():'';
   h.innerHTML=`<div class="selbar">${n?`<b>${n} selected</b><button class="b s" onclick="printQueue([...SEL.dq])">Print labels (selected)</button><button class="b o s" ${mwhy?'disabled':''} title="${esc(mwhy||'Put the selected split parts back into one order')}" onclick="mergeSelected()">Merge</button><button class="b o s" onclick="removeFromDispatch()">Remove from dispatch</button><button class="b o s" onclick="SEL.dq.clear();loadDispatch()">Clear selection</button>`:'<span class="mut">Tick orders to print selected, or</span>'}
-   <span style="margin-left:auto"></span><button class="b g s" ${all?'':'disabled'} onclick="printQueue((window._dqData||[]).map(r=>r.order_id))">Print all labels (${all})</button></div>`;
+   <span style="margin-left:auto"></span><button class="b o s" id="dq_discard" style="display:none" onclick="dqDiscard()">Discard edits</button><button class="b s" id="dq_save" disabled onclick="dqSave()">Save tracking IDs</button><button class="b g s" ${all?'':'disabled'} onclick="printQueue((window._dqData||[]).map(r=>r.order_id))">Print all labels (${all})</button></div>`;
+  dqSaveState();
 }
 async function removeFromDispatch(){
   if(!confirm('Send '+SEL.dq.size+' order(s) back to Sales as new orders?'))return;
