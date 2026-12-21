@@ -227,8 +227,7 @@ CREATE TABLE shipment (
     destination_office TEXT,
     current_status     TEXT,
     last_event_text    TEXT,
-    last_event_at      TEXT,
-    line_id            INTEGER REFERENCES sales_order_line (line_id) ON DELETE SET NULL
+    last_event_at      TEXT
 );
 CREATE INDEX idx_shipment_order ON shipment (order_id);
 

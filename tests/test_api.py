@@ -268,33 +268,6 @@ check("clear packing keeps weight", call("PUT", f"products/{pp['product_id']}", 
 check("set packing on existing row", call("PUT", f"products/{pp['product_id']}", {"packing_material_id": pm1["material_id"]})[0] == 200 and pk(pp["product_id"])[0] == "BOX-P")
 check("delete material clears products", call("POST", f"packing-materials/{pm1['material_id']}/delete", {})[0] == 200 and pk(pp["product_id"]) == (None, None))
 
-# ---------- multi-item orders: one parcel per item ----------
-s, mo = call("POST", "orders", {"customer_name": "Multi T", "mobile": "9888888884", "payment_method": "COD",
-                                "items": [{"product_id": 5, "qty": 2}, {"product_id": 6, "qty": 1}, {"product_id": 7, "qty": 1}]})
-mid = mo["order_id"]; mcode = mo["order_code"]
-check("multi order created", s == 200)
-call("POST", "orders/bulk-status", {"order_ids": [mid], "status": "in_dispatch"})
-s, par = call("GET", f"dispatch-parcels?statuses=in_dispatch&q={mcode}")
-check("3 parcels, same order id", s == 200 and len(par) == 3 and {p["order_code"] for p in par} == {mcode} and [p["part"] for p in par] == [1, 2, 3] and all(p["parts"] == 3 for p in par), str(par))
-check("qty stays one parcel per item", par[0]["qty"] == 2)
-s, lb = call("GET", f"labels?line_ids={par[1]['line_id']}")
-check("label for one item only", s == 200 and len(lb["orders"]) == 1 and lb["orders"][0]["part"] == 2 and len(lb["orders"][0]["lines"]) == 1)
-check("labels by order = one per item", len(call("GET", f"labels?order_ids={mid}")[1]["orders"]) == 3)
-s, r1 = call("POST", "scan", {"barcode": "EL600000001IN", "order_code": mcode.lower()})
-check("first scan takes first item, order still open", s == 200 and r1["line_id"] == par[0]["line_id"] and r1["items_left"] == 2
-      and call("GET", f"orders/{mid}")[1]["status"] == "in_dispatch")
-s, r2 = call("POST", "scan", {"barcode": "EL600000002IN", "order_code": mcode, "line_id": par[2]["line_id"]})
-check("scan a chosen item", s == 200 and r2["line_id"] == par[2]["line_id"] and r2["items_left"] == 1)
-check("chosen item cannot repeat", call("POST", "scan", {"barcode": "EL600000009IN", "order_code": mcode, "line_id": par[2]["line_id"]})[0] == 400)
-check("parcels show tracking", [p["barcode"] for p in call("GET", f"dispatch-parcels?statuses=in_dispatch&q={mcode}")[1]] == ["EL600000001IN", None, "EL600000002IN"])
-s, r3 = call("POST", "scan", {"barcode": "EL600000003IN", "order_code": mcode})
-check("last item dispatches the order", s == 200 and r3["line_id"] == par[1]["line_id"] and call("GET", f"orders/{mid}")[1]["status"] == "dispatched")
-s, r4 = call("POST", "scan", {"barcode": "EL600000004IN", "order_code": mcode})
-check("all items done: extra scan rejected", s == 400 and "all 3 items" in str(r4), str(r4))
-sh = call("GET", f"orders/{mid}")[1]["shipments"]
-check("3 shipments, COD per item", len(sh) == 3 and sorted(x["cod_amount"] for x in sh) == sorted(l["amount"] for l in call("GET", f"orders/{mid}")[1]["lines"]), str(sh))
-check("delete multi order cleans up", call("POST", f"orders/{mid}/delete", {"confirm": mcode})[0] == 200 and call("GET", f"orders/{mid}")[0] == 404)
-
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")

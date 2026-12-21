@@ -826,7 +826,7 @@ function labelHTML(o,co,base){
    <div class="bcw">${code39(o.order_code,260,36)||''}<div class="t">${esc(o.order_code)}</div></div></div>
   <div class="ft"><div><div class="hd">FROM</div><div class="ad"><b>${esc(co.name)}</b><br>${esc(from)}<br>${co.mobile?'Phone - '+esc(co.mobile):''}</div></div>
    <div><div class="hd">TO</div><div class="ad"><b>${esc(o.name)}</b><br>${esc(parts.join(', '))}<br>Phone - ${esc(o.mobile)}</div></div></div>
-  <div class="it"><div class="hd">ITEMS${o.parts>1?` &nbsp;·&nbsp; PARCEL ${o.part} OF ${o.parts}`:''}</div><table><tr><th>#</th><th>Product</th><th class="n">Qty</th><th class="n">Unit Price</th><th class="n">Total Price</th></tr>
+  <div class="it"><div class="hd">ITEMS</div><table><tr><th>#</th><th>Product</th><th class="n">Qty</th><th class="n">Unit Price</th><th class="n">Total Price</th></tr>
    ${o.lines.map((l,i)=>`<tr><td>${i+1}</td><td>${esc(l.product)}</td><td class="n">${l.qty}</td><td class="n">${money(l.amount/l.qty)}</td><td class="n">${money(l.amount)}</td></tr>`).join('')}
    <tr><td colspan="4" class="n">TOTAL</td><td class="n">${money(total)}</td></tr></table></div>
   <div class="ins"><div class="tx"><b>IMPORTANT INSTRUCTIONS</b><br>Report damaged/incorrect items promptly.<br>Warranty/replacement is subject to product terms.<br>Return products in original condition and packaging.<br>Contact support within the specified return period.</div>
@@ -870,45 +870,42 @@ VIEWS.dispatch=async v=>{
 };
 async function loadDispatch(){
   const f=fvals('dq'),q=fqs('dq');
-  const data=await api('dispatch-parcels?limit=2000&'+(f.status?'':'statuses=in_dispatch,label_printed&')+q);
-  const have=new Set(data.map(r=>r.line_id));[...SEL.dq].forEach(i=>have.has(i)||SEL.dq.delete(i));
-  const orders=new Set(data.map(r=>r.order_id)).size,np=data.filter(r=>r.status==='in_dispatch').length;
-  fsum('dq',`${data.length} parcels (items) from ${orders} orders · ${np} waiting for label · ${data.length-np} label printed · ${data.reduce((a,r)=>a+(r.qty||0),0)} units · ${inr(data.reduce((a,r)=>a+(r.amount||0),0))}`);
+  const data=await api('orders?limit=2000&'+(f.status?'':'statuses=in_dispatch,label_printed&')+q);
+  const have=new Set(data.map(r=>r.order_id));[...SEL.dq].forEach(i=>have.has(i)||SEL.dq.delete(i));
+  const np=data.filter(r=>r.status==='in_dispatch').length;
+  fsum('dq',`${data.length} orders · ${np} waiting for label · ${data.length-np} label printed · ${data.reduce((a,r)=>a+(r.qty||0),0)} items · ${inr(data.reduce((a,r)=>a+(r.amount||0),0))}`);
   window._dqData=data;
   listTable('dq',[
    {h:'Order ID',f:r=>`<a href="#" onclick="orderDetail(${r.order_id});return false">${esc(r.order_code)}</a>`,s:r=>r.order_code,x:r=>r.order_code},
-   {h:'Item',f:r=>r.parts>1?`${r.part} of ${r.parts}`:'<span class="mut">1 of 1</span>',s:r=>r.order_code+String(r.part).padStart(3,'0'),x:r=>r.part+'/'+r.parts},
    {h:'Date',f:r=>fmt(r.ordered_at),s:r=>r.ordered_at},
    {h:'Customer',f:r=>esc(r.customer)+'<br><span class="mut">'+esc(r.mobile)+'</span>',s:r=>r.customer},
-   {h:'Product',f:r=>esc(r.product),s:r=>r.product},{h:'Qty',n:1,f:r=>r.qty||0,s:r=>r.qty||0},
+   {h:'Items',f:r=>esc(r.items)},{h:'Qty',n:1,f:r=>r.qty||0,s:r=>r.qty||0},
    {h:'Amount',n:1,f:r=>inr(r.amount),s:r=>r.amount},{h:'Pay',f:r=>esc(r.payment_method),s:r=>r.payment_method},
    {h:'Tracking ID',f:r=>r.barcode?esc(r.barcode):'<span class="mut">—</span>',s:r=>r.barcode||'',x:r=>r.barcode||''},
-   {h:'Status',f:r=>tag(r.status),s:r=>r.status}],data,null,'dispatch_queue',{set:SEL.dq,key:r=>r.line_id,after:dispatchBar});
+   {h:'Status',f:r=>tag(r.status),s:r=>r.status}],data,null,'dispatch_queue',{set:SEL.dq,key:r=>r.order_id,after:dispatchBar});
   dispatchBar();
 }
-function dqOrders(lineIds){const m=new Map((window._dqData||[]).map(r=>[r.line_id,r.order_id]));return [...new Set(lineIds.map(i=>m.get(i)).filter(Boolean))]}
 function dispatchBar(){
   const h=document.getElementById('dq_bar');if(!h)return;
   const n=SEL.dq.size,all=(window._dqData||[]).length;
-  h.innerHTML=`<div class="selbar">${n?`<b>${n} selected</b><button class="b s" onclick="printQueue([...SEL.dq])">Print labels (selected)</button><button class="b o s" onclick="removeFromDispatch()">Remove from dispatch</button><button class="b o s" onclick="SEL.dq.clear();loadDispatch()">Clear selection</button>`:'<span class="mut">Tick items to print selected, or</span>'}
-   <span style="margin-left:auto"></span><button class="b g s" ${all?'':'disabled'} onclick="printQueue((window._dqData||[]).map(r=>r.line_id))">Print all labels (${all})</button></div>`;
+  h.innerHTML=`<div class="selbar">${n?`<b>${n} selected</b><button class="b s" onclick="printQueue([...SEL.dq])">Print labels (selected)</button><button class="b o s" onclick="removeFromDispatch()">Remove from dispatch</button><button class="b o s" onclick="SEL.dq.clear();loadDispatch()">Clear selection</button>`:'<span class="mut">Tick orders to print selected, or</span>'}
+   <span style="margin-left:auto"></span><button class="b g s" ${all?'':'disabled'} onclick="printQueue((window._dqData||[]).map(r=>r.order_id))">Print all labels (${all})</button></div>`;
 }
 async function removeFromDispatch(){
-  const oids=dqOrders([...SEL.dq]);
-  if(!confirm('Send '+oids.length+' order(s) back to Sales as new orders? All items of each order go back together.'))return;
-  await act(async()=>{const r=await api('orders/bulk-status','POST',{order_ids:oids,status:'new'});SEL.dq.clear();toast(r.moved+' removed from dispatch'+(r.skipped?` · ${r.skipped} skipped (already have a tracking ID)`:''));loadDispatch()});
+  if(!confirm('Send '+SEL.dq.size+' order(s) back to Sales as new orders?'))return;
+  await act(async()=>{const r=await api('orders/bulk-status','POST',{order_ids:[...SEL.dq],status:'new'});SEL.dq.clear();toast(r.moved+' removed from dispatch'+(r.skipped?` · ${r.skipped} skipped (already have a tracking ID)`:''));loadDispatch()});
 }
-function printQueue(ids){openLabels(ids,true,true)}
-async function openLabels(ids,markAfter,byLine){
+function printQueue(ids){openLabels(ids,true)}
+async function openLabels(ids,markAfter){
   if(!ids.length){toast('No orders to print',true);return}
   if(ids.length>500){toast('Print at most 500 labels at a time: select fewer orders',true);return}
   const w=window.open('','_blank');
   if(!w){toast('Allow pop-ups for this page to open the labels',true);return}
   w.document.write('<p style="font-family:Arial;padding:20px">Preparing labels…</p>');
   try{
-    const d=await api('labels?'+(byLine?'line_ids=':'order_ids=')+ids.join(','));
+    const d=await api('labels?order_ids='+ids.join(','));
     if(!d.orders.length){w.close();toast('No orders found',true);return}
-    const base=location.origin,pid=[...new Set(d.orders.map(o=>o.order_id))];
+    const base=location.origin,pid=d.orders.map(o=>o.order_id);
     w.document.open();
     w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>BUYTOPIA labels</title><style>${LABEL_CSS}</style></head><body>
      <div class="bar"><button onclick="print()">Print / Save as PDF</button>${markAfter?`<button onclick="opener.markPrinted(${JSON.stringify(pid)},window)" style="background:#fff">Mark as label printed</button>`:''}<span>${d.orders.length} label(s), 4×6 in. In the print window set Margins: None and Scale: 100%.${markAfter?' After printing you will be asked to confirm.':''}</span></div>
@@ -933,8 +930,8 @@ function pendGet(){try{return JSON.parse(localStorage.getItem(PEND_KEY)||'[]')}c
 function pendSet(a){localStorage.setItem(PEND_KEY,JSON.stringify(a))}
 window.addEventListener('beforeunload',e=>{if(pendGet().length){e.preventDefault();e.returnValue=''}});
 async function loadScanCache(){
-  const d=await api('dispatch-parcels?limit=5000&statuses=in_dispatch,label_printed');
-  SCAN_CACHE=new Map();d.forEach(r=>{const k=String(r.order_code).toUpperCase();if(!SCAN_CACHE.has(k))SCAN_CACHE.set(k,[]);SCAN_CACHE.get(k).push(r)});SCAN_CACHE_READY=true;
+  const d=await api('orders?limit=5000&statuses=in_dispatch,label_printed');
+  SCAN_CACHE=new Map(d.map(o=>[String(o.order_code).toUpperCase(),o]));SCAN_CACHE_READY=true;
   const s=document.getElementById('s_o');if(s)s.placeholder='scan here first';
 }
 function scanMsg(kind,html){const m=document.getElementById('s_msg');if(m)m.innerHTML=html?`<div class="${kind}">${html}</div>`:''}
@@ -946,15 +943,11 @@ function scanProduct(){
   const code=val('s_o').trim().toUpperCase();if(!code)return;
   SCAN_ORDER=null;
   if(!SCAN_CACHE_READY){scanMsg('warn','⚠ The dispatch list is still loading. Scan again in a moment.');scanReset();return}
-  const parcels=SCAN_CACHE.get(code);
-  if(!parcels){scanMsg('warn','⚠ Product ID <b>'+esc(code)+'</b> is not in the dispatch list. Nothing was saved. Add the order to dispatch first, or check the bill.');scanReset();return}
-  const pend=pendGet(),free=parcels.filter(x=>!x.barcode&&!pend.some(p=>p.line_id===x.line_id));
-  if(!free.length){
-    const waiting=pend.filter(p=>p.order_code.toUpperCase()===code).length;
-    scanMsg('warn','⚠ '+(parcels.length>1?'All '+parcels.length+' items of ':'')+'<b>'+esc(code)+'</b> '+(waiting?'already scanned and waiting in the list below. Delete one there first if you need to scan it again.':'already have tracking IDs.'));scanReset();return}
-  const x=free[0];
-  SCAN_ORDER={...x,left:free.length};
-  scanMsg('info','<b>'+esc(x.order_code)+'</b> · '+esc(x.customer)+' · '+(x.parts>1?'<b>item '+x.part+' of '+x.parts+'</b>: ':'')+esc(x.product)+' ×'+x.qty+' · '+esc(x.payment_method)+' — now scan the tracking ID');
+  if(pendGet().some(p=>p.order_code.toUpperCase()===code)){scanMsg('warn','⚠ <b>'+esc(code)+'</b> is already scanned and waiting in the list below. Delete it there first if you need to scan it again.');scanReset();return}
+  const o=SCAN_CACHE.get(code);
+  if(!o){scanMsg('warn','⚠ Product ID <b>'+esc(code)+'</b> is not in the dispatch list. Nothing was saved. Add the order to dispatch first, or check the bill.');scanReset();return}
+  SCAN_ORDER=o;
+  scanMsg('info','<b>'+esc(o.order_code)+'</b> · '+esc(o.customer)+' · '+esc(o.items||'')+' · '+esc(o.payment_method)+' — now scan the tracking ID');
   document.getElementById('s_b').focus();
 }
 function scanTracking(){
@@ -963,23 +956,23 @@ function scanTracking(){
   const pend=pendGet(),o=SCAN_ORDER;
   if(!/^[A-Z]{2}\d{9}IN$/.test(bc)){scanMsg('warn','⚠ <b>'+esc(bc)+'</b> is not a valid tracking ID (like EL123456789IN). <b>'+esc(o.order_code)+'</b> was not saved.');scanReset();return}
   if(pend.some(p=>p.barcode===bc)){scanMsg('warn','⚠ Tracking ID <b>'+esc(bc)+'</b> is already scanned for another order. <b>'+esc(o.order_code)+'</b> was not saved.');scanReset();return}
-  pend.unshift({order_code:o.order_code,customer:o.customer,barcode:bc,line_id:o.line_id,part:o.part,parts:o.parts,product:o.product,at:new Date().toISOString()});pendSet(pend);
-  scanMsg('ok','✔ Scanned: <b>'+esc(o.order_code)+'</b>'+(o.parts>1?' (item '+o.part+' of '+o.parts+')':'')+' ↔ <b>'+esc(bc)+'</b>'+(o.left>1?' · '+(o.left-1)+' more item(s) of this order to scan':'')+' — press <b>Update</b> to save to the database');
+  pend.unshift({order_code:o.order_code,customer:o.customer,barcode:bc,at:new Date().toISOString()});pendSet(pend);
+  scanMsg('ok','✔ Scanned: <b>'+esc(o.order_code)+'</b> ↔ <b>'+esc(bc)+'</b> — press <b>Update</b> to save to the database');
   scanReset();renderPending();
 }
 function renderPending(){
   const h=document.getElementById('scan_pending');if(!h)return;
   const p=pendGet();
   h.innerHTML=`<div class="bar" style="margin:14px 0 4px;align-items:center"><h2 style="margin:0">Scanned pairs ${p.length?`<span class="tag">${p.length} waiting</span>`:''}</h2><span style="margin-left:auto"></span><button class="b g" ${p.length?'':'disabled'} onclick="updatePending()">Update (${p.length})</button></div>`+
-  (p.length?`<p class="mut" style="margin:0 0 6px">Saved only in this browser for now. Press <b>Update</b> to send them to the database.</p>`+table([{h:'Product ID',f:r=>esc(r.order_code)},{h:'Item',f:r=>r.parts>1?`${r.part} of ${r.parts} · ${esc(r.product||'')}`:esc(r.product||'')},{h:'Customer',f:r=>esc(r.customer||'')},{h:'Tracking ID',f:r=>esc(r.barcode)},{h:'Status',f:r=>r.err?`<span class="neg">${esc(r.err)}</span>`:'<span class="mut">waiting</span>'},{h:'',f:r=>`<button class="b o s" onclick="delPending('${esc(r.barcode)}')">Delete</button>`}],p):'<p class="mut">No scanned pairs waiting.</p>');
+  (p.length?`<p class="mut" style="margin:0 0 6px">Saved only in this browser for now. Press <b>Update</b> to send them to the database.</p>`+table([{h:'Product ID',f:r=>esc(r.order_code)},{h:'Customer',f:r=>esc(r.customer||'')},{h:'Tracking ID',f:r=>esc(r.barcode)},{h:'Status',f:r=>r.err?`<span class="neg">${esc(r.err)}</span>`:'<span class="mut">waiting</span>'},{h:'',f:r=>`<button class="b o s" onclick="delPending('${esc(r.order_code)}')">Delete</button>`}],p):'<p class="mut">No scanned pairs waiting.</p>');
 }
-function delPending(bc){pendSet(pendGet().filter(p=>p.barcode!==bc));scanMsg('','');renderPending();const o=document.getElementById('s_o');if(o)o.focus()}
+function delPending(code){pendSet(pendGet().filter(p=>p.order_code!==code));scanMsg('','');renderPending();const o=document.getElementById('s_o');if(o)o.focus()}
 async function updatePending(){
   const p=pendGet();if(!p.length)return;
   const btn=document.querySelector('#scan_pending .b.g');if(btn){btn.disabled=true;btn.textContent='Updating…'}
   const left=[];let ok=0;
   for(const r of [...p].reverse()){
-    try{await api('scan','POST',{barcode:r.barcode,order_code:r.order_code,line_id:r.line_id||undefined});ok++}
+    try{await api('scan','POST',{barcode:r.barcode,order_code:r.order_code});ok++}
     catch(e){left.unshift({...r,err:e.message})}
   }
   pendSet(left);
