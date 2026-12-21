@@ -691,28 +691,82 @@ def scan(db, params, q, body):
             raise ApiError("order not found: " + body["order_code"], 404)
     if one(db, "SELECT 1 AS x FROM packing_scan WHERE tracking_barcode=?", (barcode,)):
         raise ApiError("this barcode was already scanned")
+    line = None
     if order:
-        had = one(db, "SELECT barcode FROM shipment WHERE order_id=?", (order["order_id"],))
-        if had:
-            raise ApiError(f"order {order['order_code']} already has tracking ID {had['barcode']}")
+        # every item (order line) of an order is its own parcel with its own tracking ID
+        parcels = order_parcels(db, [order["order_id"]])[order["order_id"]]
+        free = [x for x in parcels if not x["barcode"]]
+        if not free:
+            have = ", ".join(x["barcode"] for x in parcels if x["barcode"])
+            raise ApiError(f"order {order['order_code']} already has tracking ID {have}" if len(parcels) == 1
+                           else f"all {len(parcels)} items of order {order['order_code']} already have tracking IDs ({have})")
+        if body.get("line_id"):
+            line = next((x for x in free if x["line_id"] == int(to_num(body["line_id"], -1))), None)
+            if not line:
+                raise ApiError("that item is not part of this order or already has a tracking ID")
+        else:
+            line = free[0]
     db.execute("INSERT INTO packing_scan (product_id, tracking_barcode, scanned_at, order_id) VALUES (?,?,?,?)",
-               (body.get("product_id") or None, barcode, now(), order["order_id"] if order else None))
+               ((line["product_id"] if line else body.get("product_id")) or None, barcode, now(), order["order_id"] if order else None))
     ship = one(db, "SELECT * FROM shipment WHERE barcode=?", (barcode,))
     if not ship:
-        db.execute("INSERT INTO shipment (barcode, order_id, service_id, cod_amount, booked_on) VALUES (?,?,?,?,?)",
+        db.execute("INSERT INTO shipment (barcode, order_id, service_id, cod_amount, booked_on, line_id) VALUES (?,?,?,?,?,?)",
                    (barcode, order["order_id"] if order else None, order["service_id"] if order else None,
-                    (one(db, "SELECT SUM(amount) AS a FROM sales_order_line WHERE order_id=?", (order["order_id"],))["a"]
-                     if order and order["payment_method"] == "COD" else None), today()))
-    if order:
+                    (line["amount"] if line and order["payment_method"] == "COD" else None), today(), line["line_id"] if line else None))
+    if order and len(free) == 1:   # that was the last item without a tracking ID
         db.execute("UPDATE sales_order SET status='dispatched' WHERE order_id=? AND status IN ('new','in_dispatch','label_printed','packed')", (order["order_id"],))
-    return {"ok": True, "barcode": barcode}
+    return {"ok": True, "barcode": barcode, "line_id": line["line_id"] if line else None,
+            "items_left": (len(free) - 1) if order else 0}
+
+
+def order_parcels(db, order_ids):
+    """One parcel per order line, in line order: {order_id: [{line_id, part, parts, product, qty, amount, barcode}]}.
+    A line's tracking ID comes from its shipment. Old shipments that were not tied to a line cover the whole order."""
+    out = {oid: [] for oid in order_ids}
+    if not order_ids:
+        return out
+    marks = ",".join("?" * len(order_ids))
+    for r in db.execute(f"""SELECT l.line_id, l.order_id, l.product_id, l.qty, l.amount, p.name AS product,
+                           (SELECT barcode FROM shipment s WHERE s.line_id=l.line_id LIMIT 1) AS barcode
+                           FROM sales_order_line l JOIN product p ON p.product_id=l.product_id
+                           WHERE l.order_id IN ({marks}) ORDER BY l.order_id, l.line_id""", order_ids):
+        out[r["order_id"]].append(dict(r))
+    legacy = {r["order_id"]: r["barcode"] for r in db.execute(
+        f"SELECT order_id, barcode FROM shipment WHERE line_id IS NULL AND order_id IN ({marks})", order_ids)}
+    for oid, ps in out.items():
+        for i, x in enumerate(ps):
+            x["part"], x["parts"] = i + 1, len(ps)
+            if not x["barcode"] and oid in legacy:
+                x["barcode"] = legacy[oid]
+    return out
+
+
+@route("GET", "/api/dispatch-parcels")
+def dispatch_parcels(db, params, q, body):
+    """The dispatch queue: one row per item (order line), all items of an order share the order ID."""
+    q = dict(q)
+    q.setdefault("limit", "2000")
+    ords = orders(db, params, q, body)
+    ps = order_parcels(db, [o["order_id"] for o in ords])
+    out = []
+    for o in ords:
+        for x in ps[o["order_id"]]:
+            out.append({**x, "order_code": o["order_code"], "ordered_at": o["ordered_at"], "customer": o["customer"],
+                        "mobile": o["mobile"], "payment_method": o["payment_method"], "status": o["status"]})
+    return out
 
 
 @route("GET", "/api/labels")
 def labels(db, params, q, body):
-    """Everything needed to print 4x6 bills/labels for a batch, or for specific orders."""
+    """Everything needed to print 4x6 bills/labels: one label per item (parcel) of each order."""
     where, args = ["o.status IN ('new','in_dispatch','label_printed','packed','dispatched')"], []
-    if q.get("order_ids"):
+    only_lines = None
+    if q.get("line_ids"):
+        only_lines = {int(x) for x in q["line_ids"].split(",") if x.strip().isdigit()}
+        ids = [r[0] for r in db.execute("SELECT DISTINCT order_id FROM sales_order_line WHERE line_id IN (%s)" % ",".join("?" * len(only_lines)), list(only_lines))][:500]
+        where = ["o.order_id IN (%s)" % ",".join("?" * len(ids))]
+        args = ids
+    elif q.get("order_ids"):
         ids = [int(x) for x in q["order_ids"].split(",") if x.strip().isdigit()][:500]
         where = ["o.order_id IN (%s)" % ",".join("?" * len(ids))]
         args = ids
@@ -728,10 +782,15 @@ def labels(db, params, q, body):
                          FROM sales_order o JOIN customer c ON c.customer_id=o.customer_id
                          LEFT JOIN address a ON a.address_id=o.address_id LEFT JOIN carrier_service sv ON sv.service_id=o.service_id
                          WHERE {' AND '.join(where)} ORDER BY o.ordered_at, o.order_id LIMIT 500""", args)
+    ps = order_parcels(db, [o["order_id"] for o in orders])
+    labels_out = []
     for o in orders:
-        o["lines"] = rows(db, """SELECT p.name AS product, l.qty, l.amount FROM sales_order_line l JOIN product p ON p.product_id=l.product_id
-                                 WHERE l.order_id=? ORDER BY l.line_id""", (o["order_id"],))
-    return {"company": one(db, "SELECT * FROM company_profile WHERE id=1"), "orders": orders}
+        for x in ps[o["order_id"]]:
+            if only_lines is not None and x["line_id"] not in only_lines:
+                continue
+            labels_out.append({**o, "tracking": x["barcode"], "line_id": x["line_id"], "part": x["part"], "parts": x["parts"],
+                               "lines": [{"product": x["product"], "qty": x["qty"], "amount": x["amount"]}]})
+    return {"company": one(db, "SELECT * FROM company_profile WHERE id=1"), "orders": labels_out}
 
 
 @route("GET", "/api/scans")
@@ -817,7 +876,9 @@ def tracking_import(db, params, q, body):
             cur = db.execute("INSERT OR IGNORE INTO tracking_event (shipment_id, seen_at, status, event_text) VALUES (?,?,?,?)", (sid, now(), status, event))
             events += cur.rowcount
         if status == "Delivered":
-            db.execute("UPDATE sales_order SET status='delivered' WHERE order_id=(SELECT order_id FROM shipment WHERE shipment_id=?) AND status IN ('new','in_dispatch','label_printed','packed','dispatched')", (sid,))
+            db.execute("""UPDATE sales_order SET status='delivered' WHERE order_id=(SELECT order_id FROM shipment WHERE shipment_id=?)
+                          AND status IN ('new','in_dispatch','label_printed','packed','dispatched')
+                          AND NOT EXISTS (SELECT 1 FROM shipment s2 WHERE s2.order_id=sales_order.order_id AND COALESCE(s2.current_status,'')<>'Delivered')""", (sid,))
         updated += 1
     return {"processed": updated, "new_shipments": created, "new_events": events}
 
