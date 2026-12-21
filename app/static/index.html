@@ -902,7 +902,7 @@ async function splitForm(orderId){
 function splitPreset(kind){
   const u=SPLIT.units,seen=new Map();
   u.forEach((x,i)=>{x.g=kind==='unit'?i:kind==='all'?0:(seen.has(x.line_id)?seen.get(x.line_id):(seen.set(x.line_id,seen.size),seen.size-1))});
-  if(document.getElementById('sp_t'))splitDraw();
+  if(SPLIT.drawn)splitDraw();
 }
 function splitSet(i,v){SPLIT.units[i].g=+v;splitDraw()}
 function splitStyle(v){SPLIT.style=v;localStorage.setItem('bt_split_style',v);splitDraw()}
@@ -912,6 +912,7 @@ function splitGroups(){ // parcels in order of first appearance
     return {items:[...per].map(([line_id,qty])=>({line_id,qty})),units:SPLIT.units.filter(u=>u.g===g)}});
 }
 function splitDraw(){
+  SPLIT.drawn=true;
   const gs=splitGroups(),n=SPLIT.units.length,base=SPLIT.d.order_code;
   const code=i=>base+'-'+(SPLIT.style==='numbers'?i+1:splitLetter(i));
   const opts=cur=>Array.from({length:n},(_,k)=>`<option value="${k}" ${k===cur?'selected':''}>Parcel ${k+1}</option>`).join('');
