@@ -881,6 +881,7 @@ async function loadDispatch(){
    {h:'Customer',f:r=>esc(r.customer)+'<br><span class="mut">'+esc(r.mobile)+'</span>',s:r=>r.customer},
    {h:'Items',f:r=>esc(r.items)},{h:'Qty',n:1,f:r=>r.qty||0,s:r=>r.qty||0},
    {h:'Amount',n:1,f:r=>inr(r.amount),s:r=>r.amount},{h:'Pay',f:r=>esc(r.payment_method),s:r=>r.payment_method},
+   {h:'Packing',f:r=>r.packing?esc(r.packing):'',s:r=>r.packing||'',x:r=>r.packing||''},
    {h:'Tracking ID',f:r=>r.barcode?esc(r.barcode):'<span class="mut">—</span>',s:r=>r.barcode||'',x:r=>r.barcode||''},
    {h:'Status',f:r=>tag(r.status),s:r=>r.status},
    {h:'',f:r=>(r.qty||0)>1&&!/-(?:[A-Z]|\d{1,2})$/.test(r.order_code)?`<button class="b o s" onclick="splitForm(${r.order_id})">Split</button>`:''}],data,null,'dispatch_queue',{set:SEL.dq,key:r=>r.order_id,after:dispatchBar});

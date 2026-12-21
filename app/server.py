@@ -356,7 +356,10 @@ ORDER_SELECT = """SELECT o.order_id, o.order_code, o.ordered_at, o.payment_metho
     (SELECT SUM(qty) FROM sales_order_line WHERE order_id=o.order_id) AS qty,
     (SELECT group_concat(p.name || ' x' || l.qty, ', ') FROM sales_order_line l JOIN product p ON p.product_id=l.product_id
        WHERE l.order_id=o.order_id) AS items,
-    (SELECT barcode FROM shipment WHERE order_id=o.order_id LIMIT 1) AS barcode
+    (SELECT barcode FROM shipment WHERE order_id=o.order_id LIMIT 1) AS barcode,
+    CASE WHEN (SELECT SUM(qty) FROM sales_order_line WHERE order_id=o.order_id)=1 THEN
+      (SELECT m.material_key FROM sales_order_line l JOIN product_packaging k ON k.product_id=l.product_id
+         JOIN packing_material m ON m.material_id=k.packing_material_id WHERE l.order_id=o.order_id) END AS packing
     FROM sales_order o JOIN customer c ON c.customer_id=o.customer_id
     LEFT JOIN dispatch_batch b ON b.batch_id=o.batch_id
     LEFT JOIN carrier_service cs ON cs.service_id=o.service_id"""

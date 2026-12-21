@@ -299,6 +299,16 @@ l7 = call("GET", f"orders/{so2['order_id']}")[1]["lines"][0]["line_id"]
 s, r2 = call("POST", f"orders/{so2['order_id']}/split", {"suffix": "numbers", "groups": [[{"line_id": l7, "qty": 1}], [{"line_id": l7, "qty": 1}]]})
 check("numbered suffix -1 -2 from a new order", s == 200 and [x["order_code"] for x in r2["orders"]] == [so2["order_code"] + "-1", so2["order_code"] + "-2"], str(r2))
 
+# ---------- packing shown for single-unit orders only ----------
+s, pmx = call("POST", "packing-materials", {"material_key": "BOX-Q", "kind": "box", "length_cm": 5, "width_cm": 5, "height_cm": 5})
+call("PUT", "products/8", {"packing_material_id": pmx["material_id"]})
+s, q1 = call("POST", "orders", {"customer_name": "Pack Q", "mobile": "9888888887", "payment_method": "COD", "items": [{"product_id": 8, "qty": 1}]})
+s, q2 = call("POST", "orders", {"customer_name": "Pack Q2", "mobile": "9888888888", "payment_method": "COD", "items": [{"product_id": 8, "qty": 2}]})
+s, q3 = call("POST", "orders", {"customer_name": "Pack Q3", "mobile": "9888888889", "payment_method": "COD", "items": [{"product_id": 8, "qty": 1}, {"product_id": 7, "qty": 1}]})
+pk = lambda o: call("GET", f"orders?q={o['order_code']}")[1][0]["packing"]
+check("packing shown for a single unit", pk(q1) == "BOX-Q")
+check("packing empty for quantity above 1", pk(q2) is None and pk(q3) is None)
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")
