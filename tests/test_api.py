@@ -424,6 +424,14 @@ cid = next(c["customer_id"] for c in call("GET", "customers?q=9111111108")[1])
 ca = call("GET", f"customers/{cid}")[1]["addresses"][0]
 check("customer import keeps address lines 1-3", (ca["line1"], ca["line2"], ca["line3"]) == ("A1", "A2", "A3"), str(ca))
 
+# ---------- pasted address is split into 3 lines ----------
+s, pr = call("POST", "parse-orders", {"text": "Rahul K\nSree Nivas House\nTemple Road, Edappal\nPerinthalmanna PO\nMalappuram\n679322\n9444000111\nCOD"})
+rr = pr["rows"][0] if s == 200 and pr.get("rows") else {}
+if pr.get("engine") == "local":
+    check("pasted address spread over lines 1-3", (rr.get("address"), rr.get("address2"), rr.get("address3")) == ("Sree Nivas House, Temple Road, Edappal", "Perinthalmanna PO", "Malappuram"), str(rr))
+else:
+    check("pasted address has at least lines 1 and 2", bool(rr.get("address") and rr.get("address2")), str(rr))
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")

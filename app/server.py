@@ -1408,8 +1408,32 @@ def gemini_models():
     return GEMINI["list"]
 
 
+def split_address(text, n=3):
+    """One address text (lines or comma separated) -> up to 3 lines, keeping the order and spreading the parts evenly."""
+    parts = [x.strip(" ,") for x in re.split(r"[\r\n]+", str(text or "")) if x.strip(" ,")]
+    if len(parts) < 2:
+        parts = [x.strip() for x in str(text or "").replace("\n", ",").split(",") if x.strip()]
+    if len(parts) <= n:
+        return parts + [""] * (n - len(parts))
+    size, extra, out, i = len(parts) // n, len(parts) % n, [], 0
+    for k in range(n):
+        take = size + (1 if k < extra else 0)
+        out.append(", ".join(parts[i:i + take]))
+        i += take
+    return out
+
+
+def address_lines(r):
+    """Address 1/2/3 of a pasted or imported row. Gemini gives address1-3; a single text is split into lines."""
+    a1 = str(r.get("address1") or r.get("address") or "").strip()
+    a2, a3 = str(r.get("address2") or "").strip(), str(r.get("address3") or "").strip()
+    if not a2 and not a3:
+        a1, a2, a3 = split_address(a1)
+    return a1, a2, a3
+
+
 PARSE_SCHEMA = {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
-    "name": {"type": "STRING"}, "address": {"type": "STRING"}, "pincode": {"type": "STRING"}, "mobile": {"type": "STRING"},
+    "name": {"type": "STRING"}, "address1": {"type": "STRING"}, "address2": {"type": "STRING"}, "address3": {"type": "STRING"}, "pincode": {"type": "STRING"}, "mobile": {"type": "STRING"},
     "payment_method": {"type": "STRING", "enum": ["COD", "PREPAID"], "nullable": True}, "amount": {"type": "NUMBER", "nullable": True},
     "product_id": {"type": "INTEGER", "nullable": True}, "qty": {"type": "INTEGER", "nullable": True}},
     "required": ["name", "mobile"]}}
@@ -1419,7 +1443,8 @@ def parse_with_gemini(text, products):
     plist = "\n".join(f"{p['product_id']} = {p['name']}" for p in products)
     prompt = ("Extract one record per customer from the order messages below (they may be copied from WhatsApp; ignore timestamps, "
               "sender names and chat noise; a customer is usually separated by a blank line but may not be).\n"
-              "Fields: name; address (house, street, area, post office, district - everything except name, PIN, mobile, payment); "
+              "Fields: name; the address split over three lines exactly as the customer wrote it: address1 (house name/number, street), address2 (area, landmark, town), "
+              "address3 (post office, district, state); put everything except name, PIN, mobile and payment into these three, keep the written order, leave a line empty if there is nothing for it; "
               "pincode (6 digits, as text); mobile (10-digit Indian mobile, digits only, no +91 or 0); "
               "payment_method: COD only if the message says COD / cash on delivery; PREPAID only if it says prepaid / paid / gpay / already paid; otherwise null (do NOT assume); "
               "amount: the COD amount in rupees if stated, else null; "
@@ -1464,7 +1489,7 @@ def parse_locally(text):
         prepaid = bool(re.search(r"prepaid|paid|gpay|upi", joined, re.I)) and not is_cod
         body = [l for l in lines if not (mob and mob[0] in squash(l)) and not re.fullmatch(r"(?i)\s*(cod.*|prepaid.*)", l)
                 and not re.fullmatch(r"\D*\d{6}\D*", l)]
-        res.append({"name": body[0] if body else "", "address": ", ".join(body[1:]), "pincode": pin[0] if pin else "",
+        res.append({"name": body[0] if body else "", "address": "\n".join(body[1:]), "pincode": pin[0] if pin else "",
                     "mobile": mob[0] if mob else "", "payment_method": "PREPAID" if prepaid else ("COD" if is_cod else ""),
                     "amount": float(amt.group(1)) if amt and not prepaid else None, "product_id": None, "qty": None})
     return res
@@ -1479,6 +1504,7 @@ def normalize_rows(db, parsed, products):
     out = []
     valid_products = {p["product_id"] for p in products}
     for r in parsed:
+        addr1, addr2, addr3 = address_lines(r)
         mobile = re.sub(r"\D", "", str(r.get("mobile") or ""))[-10:]
         alt = re.sub(r"\D", "", str(r.get("alt_mobile") or ""))[-10:]
         pin = re.sub(r"\D", "", str(r.get("pincode") or ""))[:6]
@@ -1513,8 +1539,8 @@ def normalize_rows(db, parsed, products):
                             WHERE c.mobile=? AND o.status IN ('new','in_dispatch','label_printed','packed','dispatched') ORDER BY o.ordered_at DESC LIMIT 1""", (mobile,)) if mobile else None
         if recent:
             flags.append("open order " + recent["order_code"])
-        out.append({"name": str(r.get("name") or "").strip(), "address": str(r.get("address") or "").strip(), "address2": str(r.get("address2") or "").strip(),
-                    "address3": str(r.get("address3") or "").strip(), "pincode": pin, "mobile": mobile,
+        out.append({"name": str(r.get("name") or "").strip(), "address": addr1, "address2": addr2,
+                    "address3": addr3, "pincode": pin, "mobile": mobile,
                     "alt_mobile": alt, "city": str(r.get("city") or "").strip(), "state": str(r.get("state") or "").strip(),
                     "notes": str(r.get("notes") or "").strip(), "service_id": service_id,
                     "payment_method": pay, "amount": amt, "product_id": pid, "qty": int(to_num(r.get("qty"), 0)) or None,
