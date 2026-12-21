@@ -312,7 +312,8 @@ function addItem(){const d=document.createElement('div');d.innerHTML=itemRow();c
 function orderForm(){
   modal(`<h2>New order</h2>
   <div class="row"><div><label>Customer name *</label><input id="f_name"></div><div><label>Mobile *</label><input id="f_mob" inputmode="numeric"></div><div><label>Alternate mobile</label><input id="f_alt"></div></div>
-  <div class="row"><div style="grid-column:1/-1"><label>Address</label><textarea id="f_a1" rows="2"></textarea></div></div>
+  <div class="row"><div style="grid-column:1/-1"><label>Address 1 *</label><input id="f_a1" placeholder="House name / number, street"></div></div>
+  <div class="row"><div><label>Address 2</label><input id="f_a2" placeholder="Area, landmark"></div><div><label>Address 3</label><input id="f_a3" placeholder="Post office, district"></div></div>
   <div class="row"><div><label>City / post office</label><input id="f_city"></div><div><label>State</label><input id="f_state" value="KERALA"></div><div><label>Pincode</label><input id="f_pin" inputmode="numeric"></div></div>
   <div class="row"><div><label>Payment</label><select id="f_pay"><option>COD</option><option>PREPAID</option></select></div>
    <div><label>Parcel type</label><select id="f_svc">${SERVICES.map(s=>`<option value="${s.service_id}">${esc(s.name)}</option>`).join('')}</select></div></div>
@@ -326,7 +327,7 @@ async function saveOrder(){
   await act(async()=>{
     const items=[...document.querySelectorAll('#items .it')].map(r=>({product_id:+r.querySelector('.ip').value,qty:+r.querySelector('.iq').value,amount:r.querySelector('.ia').value}));
     const r=await api('orders','POST',{customer_name:val('f_name'),mobile:val('f_mob'),alt_mobile:val('f_alt'),payment_method:val('f_pay'),service_id:+val('f_svc'),notes:val('f_notes'),
-      address:{line1:val('f_a1'),city:val('f_city'),state:val('f_state'),pincode:val('f_pin')},items});
+      address:{line1:val('f_a1'),line2:val('f_a2'),line3:val('f_a3'),city:val('f_city'),state:val('f_state'),pincode:val('f_pin')},items});
     closeModal();toast('Order '+r.order_code+' saved');route();
   });
 }
@@ -363,8 +364,8 @@ async function editOrderForm(id){
     modal(`<h2>Edit order ${esc(o.order_code)} ${tag(o.status)}</h2>
     <p class="mut">The order ID and status stay as they are. Customer name and mobile belong to the customer, so they change for all of this customer's orders. If you type the mobile of another customer, the order moves to that customer.</p>
     <div class="row"><div><label>Customer name *</label><input id="e_name" value="${esc(c.name)}"></div><div><label>Mobile *</label><input id="e_mob" inputmode="numeric" value="${esc(c.mobile)}"></div><div><label>Alternate mobile</label><input id="e_alt" value="${esc(c.alt_mobile||'')}"></div></div>
-    <div class="row"><div style="grid-column:1/-1"><label>Address</label><input id="e_a1" value="${esc(a.line1||'')}" placeholder="Line 1"></div></div>
-    <div class="row"><div><label>Line 2</label><input id="e_a2" value="${esc(a.line2||'')}"></div><div><label>Line 3</label><input id="e_a3" value="${esc(a.line3||'')}"></div></div>
+    <div class="row"><div style="grid-column:1/-1"><label>Address 1</label><input id="e_a1" value="${esc(a.line1||'')}"></div></div>
+    <div class="row"><div><label>Address 2</label><input id="e_a2" value="${esc(a.line2||'')}"></div><div><label>Address 3</label><input id="e_a3" value="${esc(a.line3||'')}"></div></div>
     <div class="row"><div><label>City / post office</label><input id="e_city" value="${esc(a.city||'')}"></div><div><label>State</label><input id="e_state" value="${esc(a.state||'')}"></div><div><label>Pincode</label><input id="e_pin" inputmode="numeric" value="${esc(a.pincode||'')}"></div></div>
     <div class="row"><div><label>Order date</label><input id="e_date" type="date" value="${esc((o.ordered_at||'').slice(0,10))}"></div>
      <div><label>Payment</label><select id="e_pay"><option ${o.payment_method==='COD'?'selected':''}>COD</option><option ${o.payment_method==='PREPAID'?'selected':''}>PREPAID</option></select></div>
@@ -465,11 +466,13 @@ function renderPaste(engine,note){
   const price=r=>{const p=PRODUCTS.find(x=>x.product_id===r.product_id);return p&&r.qty?p.selling_price*r.qty:''};
   $('#pres').innerHTML=`<h2 style="margin-top:16px">${PASTE.length} customers found <span class="mut">(${engine==='gemini'?'read by Gemini':engine==='file'?'from your file':'read by basic parser'})</span></h2>
   ${note?`<p class="neg">${esc(note)}</p>`:''}
-  <div class="tw"><table><thead><tr><th></th><th>Name</th><th>Mobile</th><th>Address</th><th>PIN</th><th>Pay</th><th>Product</th><th>Qty</th><th>Amount ₹</th><th>Check</th></tr></thead><tbody>${PASTE.map((r,i)=>`<tr style="${pasteFlags(r).length?'background:#fff7e6':''}">
+  <div class="tw"><table><thead><tr><th></th><th>Name</th><th>Mobile</th><th>Address 1</th><th>Address 2</th><th>Address 3</th><th>PIN</th><th>Pay</th><th>Product</th><th>Qty</th><th>Amount ₹</th><th>Check</th></tr></thead><tbody>${PASTE.map((r,i)=>`<tr style="${pasteFlags(r).length?'background:#fff7e6':''}">
    <td><input type="checkbox" ${r.use?'checked':''} onchange="PASTE[${i}].use=this.checked" style="width:auto"></td>
    <td><input value="${esc(r.name)}" onchange="PASTE[${i}].name=this.value"></td>
    <td><input value="${esc(r.mobile)}" style="min-width:110px" onchange="PASTE[${i}].mobile=this.value"></td>
-   <td><textarea rows="2" style="min-width:180px" onchange="PASTE[${i}].address=this.value">${esc(r.address)}</textarea></td>
+   <td><input style="min-width:170px" value="${esc(r.address)}" onchange="PASTE[${i}].address=this.value"></td>
+   <td><input style="min-width:130px" value="${esc(r.address2||'')}" onchange="PASTE[${i}].address2=this.value"></td>
+   <td><input style="min-width:130px" value="${esc(r.address3||'')}" onchange="PASTE[${i}].address3=this.value"></td>
    <td><input value="${esc(r.pincode)}" style="width:80px" onchange="PASTE[${i}].pincode=this.value"></td>
    <td><select onchange="PASTE[${i}].payment_method=this.value"><option value="" ${!r.payment_method?'selected':''}></option><option ${r.payment_method==='COD'?'selected':''}>COD</option><option ${r.payment_method==='PREPAID'?'selected':''}>PREPAID</option></select></td>
    <td><select onchange="pasteProduct(${i},this.value)"><option value=""></option>${pr.map(p=>`<option value="${p.product_id}" ${p.product_id===r.product_id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></td>
@@ -488,7 +491,7 @@ async function savePaste(){
     const inc=rows.filter(r=>!r.payment_method||!r.product_id||!(+r.qty>0));
     if(inc.length)throw new Error(inc.length+' selected row(s) still have a blank payment, product or qty — fill them in or untick');
     const orders=rows.map(r=>({customer_name:r.name,mobile:r.mobile,alt_mobile:r.alt_mobile||'',notes:r.notes||'',payment_method:r.payment_method,service_id:r.service_id||null,
-      address:{line1:r.address,city:r.city||'',pincode:r.pincode,state:r.state||''},
+      address:{line1:r.address,line2:r.address2||'',line3:r.address3||'',city:r.city||'',pincode:r.pincode,state:r.state||''},
       items:[{product_id:r.product_id,qty:r.qty,amount:r.amount==null?'':r.amount}]}));
     const r=await api('orders/bulk','POST',{orders});
     localStorage.removeItem('paste_draft');closeModal();toast(r.created.length+' orders saved ('+r.created[0].order_code+' …)');route();
@@ -499,19 +502,19 @@ async function savePaste(){
 /* ---------- Bulk import: CSV / Excel ---------- */
 const IMPORT_COLS=[
  ['Customer Name','required','Full name'],['Mobile','required','10-digit mobile (+91 or 0 is removed)'],['Alternate Mobile','optional',''],
- ['Address','required','House, street, area, post office'],['City','optional','City / district'],['Pincode','required','6 digits'],['State','optional','Left blank if empty'],
+ ['Address 1','required','House name / number, street'],['Address 2','optional','Area, landmark'],['Address 3','optional','Post office, district'],['City','optional','City / district'],['Pincode','required','6 digits'],['State','optional','Left blank if empty'],
  ['Product','required','Exact product name or product code'],['Qty','required','Blank = you must fill it in the review'],['Payment','required','COD or PREPAID (blank = you must choose it in the review)'],
  ['Amount','optional','Total for the line; empty = selling price × qty'],['Parcel Type','optional','Business Parcel or Speed Post'],['Notes','optional','']];
 const HEADER_ALIAS={name:'name',customername:'name',customer:'name',mobile:'mobile',mobilenumber:'mobile',phone:'mobile',alternatemobile:'alt_mobile',altmobile:'alt_mobile',alternatephone:'alt_mobile',
- address:'address',addressline1:'address',city:'city',district:'city',pincode:'pincode',pin:'pincode',zip:'pincode',state:'state',product:'product',productname:'product',item:'product',
+ address:'address',address1:'address',addressline1:'address',address2:'address2',addressline2:'address2',address3:'address3',addressline3:'address3',city:'city',district:'city',pincode:'pincode',pin:'pincode',zip:'pincode',state:'state',product:'product',productname:'product',item:'product',
  qty:'qty',quantity:'qty',payment:'payment_method',paymentmethod:'payment_method',paymenttype:'payment_method',amount:'amount',total:'amount',price:'amount',
  parceltype:'service',service:'service',courier:'service',notes:'notes',note:'notes',remark:'notes'};
 function sampleRows(){
   const p=PRODUCTS.filter(x=>x.is_active),n=i=>(p[i%p.length]||{name:'Product name'}).name;
   return [IMPORT_COLS.map(c=>c[0]),
-   ['Anil Kumar','9876543210','','Sree Nivas, Temple Road, Perinthalmanna PO','Malappuram','679322','Kerala',n(0),'1','COD','','Speed Post',''],
-   ['Fathima Rasheed','8606123456','9447001122','Kunnath House, Edappal','Malappuram','679576','Kerala',n(1),'2','PREPAID','','Business Parcel','Paid by GPay'],
-   ['Joseph Mathew','9995001234','','Puthenpurayil, Kottayam PO','Kottayam','686001','Kerala',n(2),'1','COD','449','Speed Post','']];
+   ['Anil Kumar','9876543210','','Sree Nivas','Temple Road','Perinthalmanna PO','Malappuram','679322','Kerala',n(0),'1','COD','','Speed Post',''],
+   ['Fathima Rasheed','8606123456','9447001122','Kunnath House','Edappal','','Malappuram','679576','Kerala',n(1),'2','PREPAID','','Business Parcel','Paid by GPay'],
+   ['Joseph Mathew','9995001234','','Puthenpurayil','Kottayam PO','','Kottayam','686001','Kerala',n(2),'1','COD','449','Speed Post','']];
 }
 function downloadBlob(name,blob){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click()}
 function downloadSampleCSV(rows=sampleRows(),file='buytopia_orders_sample.csv'){
@@ -539,7 +542,7 @@ function colName(i){let s='';i++;while(i>0){const m=(i-1)%26;s=String.fromCharCo
 function downloadSampleXLSX(data=sampleRows(),file='buytopia_orders_sample.xlsx'){
   const x=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   const rows=data.map((r,ri)=>`<row r="${ri+1}">${r.map((v,ci)=>`<c r="${colName(ci)}${ri+1}" t="inlineStr"${ri===0?' s="1"':''}><is><t>${x(v)}</t></is></c>`).join('')}</row>`).join('');
-  const cols='<cols>'+data[0].map((h,i)=>`<col min="${i+1}" max="${i+1}" width="${h==='Address'?38:18}" customWidth="1"/>`).join('')+'</cols>';
+  const cols='<cols>'+data[0].map((h,i)=>`<col min="${i+1}" max="${i+1}" width="${/^Address/.test(h)?30:18}" customWidth="1"/>`).join('')+'</cols>';
   downloadBlob(file,makeZip([
    ['[Content_Types].xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>'],
    ['_rels/.rels','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
@@ -624,10 +627,10 @@ async function readImport(){
 /* ---------- Bulk import: customers, products, purchases ---------- */
 const IMPORTS={
  customers:{title:'customers',file:'customers',check:'customers/check',save:'customers/bulk',
-  cols:[['Customer Name','required','Full name'],['Mobile','required','10-digit mobile; existing mobiles are skipped, not duplicated'],['Alternate Mobile','optional',''],['Address','optional','House, street, area'],['City','optional',''],['Pincode','optional','6 digits'],['State','optional','']],
-  alias:{name:'name',customername:'name',customer:'name',mobile:'mobile',mobilenumber:'mobile',phone:'mobile',alternatemobile:'alt_mobile',altmobile:'alt_mobile',address:'address',city:'city',district:'city',pincode:'pincode',pin:'pincode',state:'state'},
-  sample:()=>[['Customer Name','Mobile','Alternate Mobile','Address','City','Pincode','State'],['Anil Kumar','9876543210','','Sree Nivas, Temple Road','Perinthalmanna','679322','Kerala'],['Fathima Rasheed','8606123456','9447001122','Kunnath House, Edappal','Edappal','679576','Kerala']],
-  review:[{h:'Name',f:r=>esc(r.name)},{h:'Mobile',f:r=>esc(r.mobile)},{h:'Address',f:r=>esc([r.address,r.city,r.pincode].filter(Boolean).join(', '))}],
+  cols:[['Customer Name','required','Full name'],['Mobile','required','10-digit mobile; existing mobiles are skipped, not duplicated'],['Alternate Mobile','optional',''],['Address 1','optional','House name / number, street'],['Address 2','optional','Area, landmark'],['Address 3','optional','Post office, district'],['City','optional',''],['Pincode','optional','6 digits'],['State','optional','']],
+  alias:{name:'name',customername:'name',customer:'name',mobile:'mobile',mobilenumber:'mobile',phone:'mobile',alternatemobile:'alt_mobile',altmobile:'alt_mobile',address:'address',address1:'address',addressline1:'address',address2:'address2',addressline2:'address2',address3:'address3',addressline3:'address3',city:'city',district:'city',pincode:'pincode',pin:'pincode',state:'state'},
+  sample:()=>[['Customer Name','Mobile','Alternate Mobile','Address 1','Address 2','Address 3','City','Pincode','State'],['Anil Kumar','9876543210','','Sree Nivas','Temple Road','','Perinthalmanna','679322','Kerala'],['Fathima Rasheed','8606123456','9447001122','Kunnath House','Edappal','','Edappal','679576','Kerala']],
+  review:[{h:'Name',f:r=>esc(r.name)},{h:'Mobile',f:r=>esc(r.mobile)},{h:'Address',f:r=>esc([r.address,r.address2,r.address3,r.city,r.pincode].filter(Boolean).join(', '))}],
   done:r=>`${r.created} customers added, ${r.skipped} skipped (already exist)`},
  products:{title:'products',file:'products',check:'products/check',save:'products/bulk',
   cols:[['Product Name','required','Existing names are updated (prices), new names are created'],['Cost','optional','Standard cost per unit'],['Selling Price','optional',''],['MRP','optional',''],['Weight (g)','optional','Whole grams, e.g. 450'],['Opening Qty','optional','Only for new products'],['Low Stock Limit','optional','Default 10']],

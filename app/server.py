@@ -433,9 +433,9 @@ def order_create(db, params, q, body):
         cid, aid = int(body["customer_id"]), body.get("address_id")
         if body.get("address"):
             _, aid = make_customer(db, "", "", None, None) if False else (cid, None)
-            cur = db.execute("INSERT INTO address (customer_id, line1, city, state, pincode) VALUES (?,?,?,?,?)",
-                             (cid, body["address"].get("line1"), body["address"].get("city"),
-                              body["address"].get("state"), body["address"].get("pincode")))
+            cur = db.execute("INSERT INTO address (customer_id, line1, line2, line3, city, state, pincode) VALUES (?,?,?,?,?,?,?)",
+                             (cid, body["address"].get("line1"), body["address"].get("line2"), body["address"].get("line3"),
+                              body["address"].get("city"), body["address"].get("state"), body["address"].get("pincode")))
             aid = cur.lastrowid
     else:
         need(body, "customer_name", "mobile")
@@ -1513,7 +1513,8 @@ def normalize_rows(db, parsed, products):
                             WHERE c.mobile=? AND o.status IN ('new','in_dispatch','label_printed','packed','dispatched') ORDER BY o.ordered_at DESC LIMIT 1""", (mobile,)) if mobile else None
         if recent:
             flags.append("open order " + recent["order_code"])
-        out.append({"name": str(r.get("name") or "").strip(), "address": str(r.get("address") or "").strip(), "pincode": pin, "mobile": mobile,
+        out.append({"name": str(r.get("name") or "").strip(), "address": str(r.get("address") or "").strip(), "address2": str(r.get("address2") or "").strip(),
+                    "address3": str(r.get("address3") or "").strip(), "pincode": pin, "mobile": mobile,
                     "alt_mobile": alt, "city": str(r.get("city") or "").strip(), "state": str(r.get("state") or "").strip(),
                     "notes": str(r.get("notes") or "").strip(), "service_id": service_id,
                     "payment_method": pay, "amount": amt, "product_id": pid, "qty": int(to_num(r.get("qty"), 0)) or None,
@@ -1612,6 +1613,7 @@ def norm_customers(db, rows_in):
         if existing:
             notes.append("already exists (" + existing["customer_code"] + ") - will be skipped")
         out.append({"name": name, "mobile": mobile, "alt_mobile": alt, "address": str(r.get("address") or "").strip(),
+                    "address2": str(r.get("address2") or "").strip(), "address3": str(r.get("address3") or "").strip(),
                     "city": str(r.get("city") or "").strip(), "state": str(r.get("state") or "").strip(), "pincode": pin,
                     "errors": errors, "notes": notes, "action": "skip" if existing else "create"})
     return out
@@ -1634,7 +1636,8 @@ def customers_bulk(db, params, q, body):
             skipped += 1
             continue
         make_customer(db, r["name"], r["mobile"], r["alt_mobile"],
-                      {"line1": r["address"], "city": r["city"], "state": r["state"], "pincode": r["pincode"]})
+                      {"line1": r["address"], "line2": r["address2"] or None, "line3": r["address3"] or None,
+                       "city": r["city"], "state": r["state"], "pincode": r["pincode"]})
         created += 1
     return {"created": created, "skipped": skipped}
 

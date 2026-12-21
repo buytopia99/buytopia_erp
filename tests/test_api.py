@@ -409,6 +409,21 @@ check("old dispatched orders are not in the list", len(inq()) < 50 and all(call(
 check("clear removes it from the list", call("POST", "orders/dispatch-clear", {"order_ids": [kid]})[1]["cleared"] == 1 and kid not in inq())
 check("cleared order stays dispatched", call("GET", f"orders/{kid}")[1]["status"] == "dispatched")
 
+# ---------- three address lines ----------
+s, a3 = call("POST", "orders", {"customer_name": "Addr Three", "mobile": "9111111107", "payment_method": "COD",
+                                "address": {"line1": "House 1", "line2": "Near temple", "line3": "Edappal PO", "city": "Edappal", "pincode": "679576"},
+                                "items": [{"product_id": 8, "qty": 1}]})
+ad = call("GET", f"orders/{a3['order_id']}")[1]["address"]
+check("order keeps address lines 1, 2 and 3", (ad["line1"], ad["line2"], ad["line3"]) == ("House 1", "Near temple", "Edappal PO"), str(ad))
+s, a4 = call("POST", "orders", {"customer_id": call("GET", f"orders/{a3['order_id']}")[1]["customer_id"], "payment_method": "COD",
+                                "address": {"line1": "L1", "line2": "L2", "line3": "L3", "pincode": "679576"}, "items": [{"product_id": 8, "qty": 1}]})
+ad = call("GET", f"orders/{a4['order_id']}")[1]["address"]
+check("existing customer's new address keeps all lines", (ad["line2"], ad["line3"]) == ("L2", "L3"), str(ad))
+s, cr = call("POST", "customers/bulk", {"rows": [{"name": "Bulk Addr", "mobile": "9111111108", "address": "A1", "address2": "A2", "address3": "A3", "pincode": "679576"}]})
+cid = next(c["customer_id"] for c in call("GET", "customers?q=9111111108")[1])
+ca = call("GET", f"customers/{cid}")[1]["addresses"][0]
+check("customer import keeps address lines 1-3", (ca["line1"], ca["line2"], ca["line3"]) == ("A1", "A2", "A3"), str(ca))
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")
