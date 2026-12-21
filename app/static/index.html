@@ -485,6 +485,7 @@ async function saveReturn(id){await act(async()=>{await api(`orders/${id}/return
 
 /* ---------- Paste orders (AI-assisted) ---------- */
 let PASTE=[];
+function defaultService(){const sp=SERVICES.find(v=>/speed/i.test(v.name));return sp?sp.service_id:(SERVICES[0]&&SERVICES[0].service_id)||null}   // Paste orders: Speed Post unless the text says otherwise
 function pasteOrders(){
   const draft=localStorage.getItem('paste_draft')||'';
   modal(`<h2>Paste orders</h2>
@@ -502,7 +503,7 @@ async function extractPaste(){
     const text=val('pt');if(!text.trim())throw new Error('Paste some text first');
     $('#pres').innerHTML='<p class="mut">Reading the messages…</p>';
     const r=await api('parse-orders','POST',{text});
-    PASTE=r.rows.map(x=>({...x,use:true,payment_method:x.payment_method||'COD',state:x.state||'KERALA',service_id:x.service_id||(SERVICES[0]&&SERVICES[0].service_id)||null,amountSet:x.amount!=null}));
+    PASTE=r.rows.map(x=>({...x,use:true,payment_method:x.payment_method||'COD',state:x.state||'KERALA',service_id:x.service_id||defaultService(),amountSet:x.amount!=null}));
     renderPaste(r.engine,r.note);
   });
 }
