@@ -1023,7 +1023,12 @@ function dqEdit(id,el){
   if(el.value===(row&&row.barcode||''))delete DQ_EDIT[id];else DQ_EDIT[id]=el.value;
   el.style.outline='';dqSaveState();
 }
+function printBlock(){
+  const dd=window._dqData||[],noT=dd.filter(r=>!r.barcode).length,noP=dd.filter(r=>!r.packing).length;
+  return !dd.length?'Nothing to print':(Object.keys(DQ_EDIT).length+Object.keys(DQ_PACK).length)?'Save your edits first':(noT||noP)?`Every order needs a tracking ID and a packing item first. Missing: ${noT} tracking ID${noT===1?'':'s'}, ${noP} packing`:'';
+}
 function dqSaveState(){
+  const pa=document.getElementById('dq_printall');if(pa){const w=printBlock();pa.disabled=!!w;pa.title=w||'Print the labels of everything in the list'}
   const n=new Set([...Object.keys(DQ_EDIT),...Object.keys(DQ_PACK)]).size,b=document.getElementById('dq_save'),d=document.getElementById('dq_discard');
   if(b){b.disabled=!n;b.textContent=n?`Save (${n})`:'Save'}
   if(d)d.style.display=n?'':'none';
@@ -1067,8 +1072,9 @@ async function mergeSelected(){
 function dispatchBar(){
   const h=document.getElementById('dq_bar');if(!h)return;
   const n=SEL.dq.size,all=(window._dqData||[]).length,mwhy=n?mergeCheck():'';
+  const printWhy=printBlock();
   h.innerHTML=`<div class="selbar">${n?`<b>${n} selected</b><button class="b s" onclick="printQueue([...SEL.dq])">Print labels (selected)</button><button class="b o s" ${mwhy?'disabled':''} title="${esc(mwhy||'Put the selected split parts back into one order')}" onclick="mergeSelected()">Merge</button><button class="b o s" onclick="removeFromDispatch()">Remove from dispatch</button><button class="b o s" onclick="clearDispatched([...SEL.dq])">Clear from list</button><button class="b o s" onclick="SEL.dq.clear();loadDispatch()">Clear selection</button>`:'<span class="mut">Tick orders to print selected, or</span>'}
-   <span style="margin-left:auto"></span>${(window._dqData||[]).some(r=>r.status==='dispatched')?'<button class="b o s" onclick="clearDispatched(null)">Clear all dispatched</button>':''}<button class="b o s" id="dq_discard" style="display:none" onclick="dqDiscard()">Discard edits</button><button class="b s" id="dq_save" disabled onclick="dqSave()">Save</button><button class="b g s" ${all?'':'disabled'} onclick="printQueue((window._dqData||[]).map(r=>r.order_id))">Print all labels (${all})</button></div>`;
+   <span style="margin-left:auto"></span>${(window._dqData||[]).some(r=>r.status==='dispatched')?'<button class="b o s" onclick="clearDispatched(null)">Clear all dispatched</button>':''}<button class="b o s" id="dq_discard" style="display:none" onclick="dqDiscard()">Discard edits</button><button class="b s" id="dq_save" disabled onclick="dqSave()">Save</button><button class="b g s" id="dq_printall" ${printWhy?'disabled':''} title="${esc(printWhy||'Print the labels of everything in the list')}" onclick="printQueue((window._dqData||[]).map(r=>r.order_id))">Print all labels (${all})</button></div>`;
   dqSaveState();
 }
 async function clearDispatched(ids){
