@@ -210,8 +210,25 @@ def customer_get(db, params, q, body):
 @route("GET", "/api/products")
 def products(db, params, q, body):
     return rows(db, """SELECT p.*, s.qty AS stock,
-                       (SELECT weight_g FROM product_packaging k WHERE k.product_id=p.product_id) AS weight_g
+                       (SELECT weight_g FROM product_packaging k WHERE k.product_id=p.product_id) AS weight_g,
+                       (SELECT packing_material_id FROM product_packaging k WHERE k.product_id=p.product_id) AS packing_material_id,
+                       (SELECT m.material_key FROM product_packaging k JOIN packing_material m ON m.material_id=k.packing_material_id
+                         WHERE k.product_id=p.product_id) AS packing
                        FROM product p JOIN stock_on_hand s ON s.product_id=p.product_id ORDER BY p.product_id""")
+
+
+def _set_packing(db, pid, value):
+    """Choose which packing material a product ships in. Blank clears it."""
+    if value in (None, ""):
+        mid = None
+    else:
+        mid = int(to_num(value, -1))
+        if not db.execute("SELECT 1 FROM packing_material WHERE material_id=?", (mid,)).fetchone():
+            raise ApiError("packing material not found")
+    if db.execute("SELECT 1 FROM product_packaging WHERE product_id=?", (pid,)).fetchone():
+        db.execute("UPDATE product_packaging SET packing_material_id=? WHERE product_id=?", (mid, pid))
+    elif mid is not None:
+        db.execute("INSERT INTO product_packaging (product_id, packing_material_id) VALUES (?,?)", (pid, mid))
 
 
 def _set_weight(db, pid, value):
@@ -238,6 +255,8 @@ def product_create(db, params, q, body):
     pid = cur.lastrowid
     if body.get("weight_g") not in (None, ""):
         _set_weight(db, pid, body["weight_g"])
+    if body.get("packing_material_id") not in (None, ""):
+        _set_packing(db, pid, body["packing_material_id"])
     if to_num(body.get("opening_qty")):
         db.execute("INSERT INTO stock_movement (product_id, moved_on, qty_change, movement_type, note) VALUES (?,?,?,?,?)",
                    (pid, today(), int(to_num(body["opening_qty"])), "opening", "opening stock"))
@@ -247,14 +266,18 @@ def product_create(db, params, q, body):
 @route("PUT", r"/api/products/(?P<id>\d+)")
 def product_update(db, params, q, body):
     fields = {k: body[k] for k in ("name", "standard_cost", "selling_price", "mrp", "low_stock_limit", "is_active") if k in body}
-    if not fields and "weight_g" not in body:
+    if not fields and "weight_g" not in body and "packing_material_id" not in body:
         raise ApiError("nothing to update")
     if fields:
         sets = ", ".join(f"{k}=?" for k in fields)
         db.execute(f"UPDATE product SET {sets} WHERE product_id=?", (*fields.values(), params["id"]))
     if "weight_g" in body:
         _set_weight(db, params["id"], body["weight_g"])
-    return one(db, "SELECT p.*, (SELECT weight_g FROM product_packaging k WHERE k.product_id=p.product_id) AS weight_g FROM product p WHERE product_id=?", (params["id"],))
+    if "packing_material_id" in body:
+        _set_packing(db, params["id"], body["packing_material_id"])
+    return one(db, """SELECT p.*, (SELECT weight_g FROM product_packaging k WHERE k.product_id=p.product_id) AS weight_g,
+                      (SELECT packing_material_id FROM product_packaging k WHERE k.product_id=p.product_id) AS packing_material_id
+                      FROM product p WHERE product_id=?""", (params["id"],))
 
 
 # ====================== Packing materials (boxes and covers) ======================
@@ -312,6 +335,7 @@ def packing_material_update(db, params, q, body):
 def packing_material_delete(db, params, q, body):
     if not db.execute("SELECT 1 FROM packing_material WHERE material_id=?", (params["id"],)).fetchone():
         raise ApiError("packing material not found", 404)
+    db.execute("UPDATE product_packaging SET packing_material_id=NULL WHERE packing_material_id=?", (params["id"],))
     db.execute("DELETE FROM packing_material WHERE material_id=?", (params["id"],))
     return {"ok": True}
 

@@ -256,6 +256,18 @@ check("deactivate", call("PUT", f"packing-materials/{cv['material_id']}", {"is_a
 check("list materials", len(call("GET", "packing-materials")[1]) >= 2)
 check("delete material", call("POST", f"packing-materials/{cv['material_id']}/delete", {})[0] == 200 and all(m["material_id"] != cv["material_id"] for m in call("GET", "packing-materials")[1]))
 
+# ---------- product packing choice ----------
+s, pm1 = call("POST", "packing-materials", {"material_key": "BOX-P", "kind": "box", "length_cm": 10, "width_cm": 10, "height_cm": 10})
+s, pp = call("POST", "products", {"name": "Packing Test", "selling_price": "10", "packing_material_id": pm1["material_id"]})
+pk = lambda pid: next((p["packing"], p["packing_material_id"]) for p in call("GET", "products")[1] if p["product_id"] == pid)
+check("product created with packing", s == 200 and pk(pp["product_id"]) == ("BOX-P", pm1["material_id"]))
+check("unknown packing rejected", call("PUT", f"products/{pp['product_id']}", {"packing_material_id": 999999})[0] == 400)
+check("weight update keeps packing", call("PUT", f"products/{pp['product_id']}", {"weight_g": "300"})[0] == 200 and pk(pp["product_id"])[0] == "BOX-P")
+check("clear packing keeps weight", call("PUT", f"products/{pp['product_id']}", {"packing_material_id": ""})[0] == 200 and pk(pp["product_id"]) == (None, None)
+      and next(p["weight_g"] for p in call("GET", "products")[1] if p["product_id"] == pp["product_id"]) == 300)
+check("set packing on existing row", call("PUT", f"products/{pp['product_id']}", {"packing_material_id": pm1["material_id"]})[0] == 200 and pk(pp["product_id"])[0] == "BOX-P")
+check("delete material clears products", call("POST", f"packing-materials/{pm1['material_id']}/delete", {})[0] == 200 and pk(pp["product_id"]) == (None, None))
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")

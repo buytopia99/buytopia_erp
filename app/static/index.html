@@ -673,21 +673,27 @@ function filterProducts(){
   const d=window._prods.filter(p=>(!q||p.name.toLowerCase().includes(q)||p.product_code.toLowerCase().includes(q))
     &&(!f.active||String(p.is_active)===f.active)&&(!f.stock||(f.stock==='low'?p.stock<=p.low_stock_limit:f.stock==='neg'?p.stock<=0:p.stock>p.low_stock_limit)));
   fsum('pr',`${d.length} products · stock value ${inr(d.reduce((a,p)=>a+p.stock*p.standard_cost,0))}`);
-  listTable('pr',[{h:'Code',f:r=>esc(r.product_code),s:r=>Number(r.product_code)},{h:'Product',f:r=>esc(r.name),s:r=>r.name},{h:'Cost',n:1,f:r=>inr(r.standard_cost),s:r=>r.standard_cost},{h:'Selling',n:1,f:r=>inr(r.selling_price),s:r=>r.selling_price},{h:'MRP',n:1,f:r=>inr(r.mrp),s:r=>r.mrp},{h:'Weight',n:1,f:r=>r.weight_g==null?'<span class="mut">—</span>':r.weight_g+' g',s:r=>r.weight_g==null?-1:r.weight_g,x:r=>r.weight_g==null?'':r.weight_g},
+  listTable('pr',[{h:'Code',f:r=>esc(r.product_code),s:r=>Number(r.product_code)},{h:'Product',f:r=>esc(r.name),s:r=>r.name},{h:'Cost',n:1,f:r=>inr(r.standard_cost),s:r=>r.standard_cost},{h:'Selling',n:1,f:r=>inr(r.selling_price),s:r=>r.selling_price},{h:'MRP',n:1,f:r=>inr(r.mrp),s:r=>r.mrp},{h:'Packing',f:r=>r.packing?esc(r.packing):'<span class="mut">—</span>',s:r=>r.packing||'',x:r=>r.packing||''},{h:'Weight',n:1,f:r=>r.weight_g==null?'<span class="mut">—</span>':r.weight_g+' g',s:r=>r.weight_g==null?-1:r.weight_g,x:r=>r.weight_g==null?'':r.weight_g},
    {h:'On hand',n:1,f:r=>`<b class="${r.stock<=0?'neg':r.stock<=r.low_stock_limit?'':'pos'}">${r.stock}</b>`,s:r=>r.stock},
    {h:'',f:r=>`<button class="b o s" onclick="adjustForm(${r.product_id},'${esc(r.name).replace(/'/g,'')}')">Adjust stock</button> <button class="b o s" onclick="priceForm(${r.product_id})">Edit</button>`}],d,null,'products');
 }
-function productForm(){
-  modal(`<h2>New product</h2><div class="row"><div><label>Name *</label><input id="p_n"></div><div><label>Cost</label><input id="p_c" type="number"></div><div><label>Selling price</label><input id="p_s" type="number"></div><div><label>MRP</label><input id="p_m" type="number"></div><div><label>Weight (grams)</label><input id="p_w" type="number" min="0" step="1" placeholder="e.g. 450"></div><div><label>Opening qty</label><input id="p_o" type="number" value="0"></div></div>
+async function packOpts(sel){
+  const m=await api('packing-materials');
+  return '<option value="">— none —</option>'+m.filter(x=>x.is_active||x.material_id===sel).map(x=>`<option value="${x.material_id}" ${x.material_id===sel?'selected':''}>${esc(x.material_key)} (${x.kind}, ${x.length_cm}×${x.width_cm}×${x.height_cm} cm)</option>`).join('');
+}
+async function productForm(){
+  const po=await packOpts(null);
+  modal(`<h2>New product</h2><div class="row"><div><label>Name *</label><input id="p_n"></div><div><label>Cost</label><input id="p_c" type="number"></div><div><label>Selling price</label><input id="p_s" type="number"></div><div><label>MRP</label><input id="p_m" type="number"></div><div><label>Weight (grams)</label><input id="p_w" type="number" min="0" step="1" placeholder="e.g. 450"></div><div><label>Packing</label><select id="p_pk">${po}</select></div><div><label>Opening qty</label><input id="p_o" type="number" value="0"></div></div>
   <div class="bar"><button class="b g" onclick="saveProduct()">Save</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
 }
-async function saveProduct(){await act(async()=>{await api('products','POST',{name:val('p_n'),standard_cost:val('p_c'),selling_price:val('p_s'),mrp:val('p_m'),weight_g:val('p_w'),opening_qty:val('p_o')});closeModal();toast('Product added');route()})}
-function priceForm(id){
+async function saveProduct(){await act(async()=>{await api('products','POST',{name:val('p_n'),standard_cost:val('p_c'),selling_price:val('p_s'),mrp:val('p_m'),weight_g:val('p_w'),packing_material_id:val('p_pk'),opening_qty:val('p_o')});closeModal();toast('Product added');route()})}
+async function priceForm(id){
   const p=window._prods.find(x=>x.product_id===id);
-  modal(`<h2>Edit ${esc(p.name)}</h2><div class="row"><div><label>Cost</label><input id="p_c" type="number" value="${p.standard_cost}"></div><div><label>Selling price</label><input id="p_s" type="number" value="${p.selling_price}"></div><div><label>MRP</label><input id="p_m" type="number" value="${p.mrp}"></div><div><label>Weight (grams)</label><input id="p_w" type="number" min="0" step="1" value="${p.weight_g??''}"></div><div><label>Low-stock limit</label><input id="p_l" type="number" value="${p.low_stock_limit}"></div></div>
+  const po=await packOpts(p.packing_material_id);
+  modal(`<h2>Edit ${esc(p.name)}</h2><div class="row"><div><label>Cost</label><input id="p_c" type="number" value="${p.standard_cost}"></div><div><label>Selling price</label><input id="p_s" type="number" value="${p.selling_price}"></div><div><label>MRP</label><input id="p_m" type="number" value="${p.mrp}"></div><div><label>Weight (grams)</label><input id="p_w" type="number" min="0" step="1" value="${p.weight_g??''}"></div><div><label>Packing</label><select id="p_pk">${po}</select></div><div><label>Low-stock limit</label><input id="p_l" type="number" value="${p.low_stock_limit}"></div></div>
   <div class="bar"><button class="b g" onclick="updProduct(${id})">Save</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
 }
-async function updProduct(id){await act(async()=>{await api('products/'+id,'PUT',{standard_cost:val('p_c'),selling_price:val('p_s'),mrp:val('p_m'),weight_g:val('p_w'),low_stock_limit:val('p_l')});closeModal();toast('Saved');route()})}
+async function updProduct(id){await act(async()=>{await api('products/'+id,'PUT',{standard_cost:val('p_c'),selling_price:val('p_s'),mrp:val('p_m'),weight_g:val('p_w'),packing_material_id:val('p_pk'),low_stock_limit:val('p_l')});closeModal();toast('Saved');route()})}
 function adjustForm(id,name){
   modal(`<h2>Adjust stock: ${esc(name)}</h2><div class="row"><div><label>Change (+ add / − remove)</label><input id="a_q" type="number"></div><div><label>Reason *</label><input id="a_n" placeholder="damaged, count correction…"></div></div>
   <div class="bar"><button class="b g" onclick="saveAdjust(${id})">Save</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
@@ -730,7 +736,7 @@ async function pmSave(id){
 }
 async function pmDelete(id){
   const p=window._pm.find(x=>x.material_id===id);
-  if(!confirm('Delete '+p.material_key+'? This cannot be undone. To keep it but hide it, edit it and untick Active instead.'))return;
+  if(!confirm('Delete '+p.material_key+'? Products using it will show no packing. This cannot be undone. To keep it but hide it, edit it and untick Active instead.'))return;
   await act(async()=>{await api('packing-materials/'+id+'/delete','POST',{});toast('Deleted');route()});
 }
 

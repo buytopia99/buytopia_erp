@@ -32,7 +32,8 @@ CREATE TABLE product_packaging (
     weight_g   INTEGER CHECK (weight_g >= 0),
     length_cm  NUMERIC CHECK (length_cm >= 0),
     breadth_cm NUMERIC CHECK (breadth_cm >= 0),
-    height_cm  NUMERIC CHECK (height_cm >= 0)
+    height_cm  NUMERIC CHECK (height_cm >= 0),
+    packing_material_id INTEGER REFERENCES packing_material (material_id) ON DELETE SET NULL
 );
 
 CREATE TABLE packing_material (
