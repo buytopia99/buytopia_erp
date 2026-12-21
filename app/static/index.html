@@ -612,7 +612,7 @@ function parseCSV(text){
   return out;
 }
 async function inflateRaw(bytes){const ds=new DecompressionStream('deflate-raw');const w=ds.writable.getWriter();w.write(bytes);w.close();return new Uint8Array(await new Response(ds.readable).arrayBuffer())}
-async function readXLSX(buf){
+async function readXLSX(buf,sheetIndex=0,onlyList=false){
   const b=new Uint8Array(buf),dv=new DataView(buf),dec=new TextDecoder();
   let e=b.length-22;while(e>=0&&dv.getUint32(e,true)!==0x06054b50)e--;
   if(e<0)throw new Error('This is not a valid .xlsx file');
@@ -620,13 +620,21 @@ async function readXLSX(buf){
   for(let i=0;i<n;i++){
     const method=dv.getUint16(p+10,true),csize=dv.getUint32(p+20,true),nl=dv.getUint16(p+28,true),el=dv.getUint16(p+30,true),cl=dv.getUint16(p+32,true),lo=dv.getUint32(p+42,true);
     const name=dec.decode(b.slice(p+46,p+46+nl));p+=46+nl+el+cl;
-    if(!/^xl\/(worksheets\/sheet\d+|sharedStrings)\.xml$/.test(name)&&name!=='xl/workbook.xml')continue;
+    if(!/^xl\/(worksheets\/sheet\d+|sharedStrings)\.xml$/.test(name)&&name!=='xl/workbook.xml'&&name!=='xl/_rels/workbook.xml.rels')continue;
     const ln=dv.getUint16(lo+26,true),le=dv.getUint16(lo+28,true),start=lo+30+ln+le,raw=b.slice(start,start+csize);
     files[name]=dec.decode(method===0?raw:await inflateRaw(raw));
   }
   const parse=t=>new DOMParser().parseFromString(t,'application/xml');
   const shared=[];if(files['xl/sharedStrings.xml'])parse(files['xl/sharedStrings.xml']).querySelectorAll('si').forEach(si=>shared.push([...si.querySelectorAll('t')].map(t=>t.textContent).join('')));
-  const sheetName=Object.keys(files).filter(k=>k.startsWith('xl/worksheets/')).sort()[0];
+  const paths=Object.keys(files).filter(k=>k.startsWith('xl/worksheets/')).sort((a,b)=>parseInt(a.replace(/\D/g,''))-parseInt(b.replace(/\D/g,'')));
+  let sheets=paths.map((p,i)=>({name:'Sheet '+(i+1),path:p}));
+  try{
+    const rel={};parse(files['xl/_rels/workbook.xml.rels']).querySelectorAll('Relationship').forEach(r=>rel[r.getAttribute('Id')]='xl/'+r.getAttribute('Target').replace(/^\/?(xl\/)?/,''));
+    const named=[...parse(files['xl/workbook.xml']).querySelectorAll('sheet')].map(s=>({name:s.getAttribute('name'),path:rel[s.getAttribute('r:id')]})).filter(s=>files[s.path]);
+    if(named.length)sheets=named;
+  }catch(e){}
+  if(onlyList)return sheets.map(s=>s.name);
+  const sheetName=(sheets[sheetIndex]||sheets[0]||{}).path;
   if(!sheetName)throw new Error('No worksheet found in the file');
   const rows=[];
   parse(files[sheetName]).querySelectorAll('sheetData > row').forEach(r=>{
@@ -1256,7 +1264,7 @@ async function activateBatch(id){await act(async()=>{await api(`batches/${id}/ac
 /* ---------- Tracking ---------- */
 VIEWS.tracking=async v=>{
   await loadRef();
-  v.innerHTML=head('Tracking','<button class="b o" onclick="copyUndelivered()">Copy undelivered tracking IDs</button><button class="b o" onclick="importForm()">Import status CSV</button>')+`<div class="card">${fbar('tr',[
+  v.innerHTML=head('Tracking','<button class="b o" onclick="copyUndelivered()">Copy undelivered tracking IDs</button><button class="b o" onclick="importForm()">Update status from Excel</button>')+`<div class="card">${fbar('tr',[
    {k:'q',label:'Search',ph:'barcode, order, customer, destination',w:'240px'},{k:'from',label:'Booked from',type:'date'},{k:'to',label:'Booked to',type:'date'},
    {k:'status',label:'Status',type:'select',opts:[['','All'],['Delivered','Delivered'],['Not Delivered','Not Delivered'],['In Transit','In Transit']]},
    {k:'service_id',label:'Parcel type',type:'select',opts:optsFrom(SERVICES,'service_id','name','All')},
@@ -1287,9 +1295,70 @@ async function shipEvents(id,code){
   await act(async()=>{const e=await api(`shipments/${id}/events`);
     modal(`<h2>${esc(code)}</h2>${table([{h:'Seen',f:r=>fmt(r.seen_at)},{h:'Status',f:r=>esc(r.status||'')},{h:'Event',f:r=>esc(r.event_text)}],e)}<div class="bar" style="margin-top:12px"><button class="b o" onclick="closeModal()">Close</button></div>`)});
 }
+const TRK={grid:null,buf:null,csv:false};
 function importForm(){
-  modal(`<h2>Import courier status CSV</h2><p class="mut">Paste CSV with columns: Article Number, Status, Last Event (optional: Article Type, Booked At, Booked On, Destination).</p><textarea id="t_csv" rows="10"></textarea>
-  <div class="bar" style="margin-top:12px"><button class="b g" onclick="doImport()">Import</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
+  TRK.grid=null;TRK.buf=null;
+  modal(`<h2>Update tracking status from the India Post sheet</h2>
+  <p class="mut">Choose the Excel file (.xlsx) you downloaded from the India Post site. The app finds the tracking ID column and the status column; only those are used to update the status of parcels that are already here. You can change the columns if the guess is wrong.</p>
+  <div class="row"><div><label>Excel file (.xlsx) *</label><input id="tr_f" type="file" accept=".xlsx,.csv,.txt" onchange="trkFile()"></div><div id="tr_sheetw" style="display:none"><label>Sheet</label><select id="tr_sheet" onchange="trkSheet()"></select></div></div>
+  <div id="tr_map"></div>
+  <div class="bar" style="margin-top:12px"><button class="b g" id="tr_go" disabled onclick="trkUpdate()">Update statuses</button><button class="b o" onclick="closeModal()">Cancel</button></div><div id="tr_res"></div>`);
+}
+async function trkFile(){
+  await act(async()=>{
+    const f=document.getElementById('tr_f').files[0];if(!f)return;
+    document.getElementById('tr_res').innerHTML='';
+    if(/\.xlsx$/i.test(f.name)){
+      TRK.csv=false;TRK.buf=await f.arrayBuffer();
+      const names=await readXLSX(TRK.buf,0,true);
+      const sel=document.getElementById('tr_sheet');sel.innerHTML=names.map((n,i)=>`<option value="${i}">${esc(n)}</option>`).join('');
+      document.getElementById('tr_sheetw').style.display=names.length>1?'':'none';
+      await trkSheet();
+    }else if(/\.xls$/i.test(f.name))throw new Error('Old .xls files are not supported. Save the sheet as .xlsx and upload that.');
+    else{TRK.csv=true;TRK.grid=parseCSV(await f.text());document.getElementById('tr_sheetw').style.display='none';trkMap()}
+  });
+}
+async function trkSheet(){await act(async()=>{TRK.grid=await readXLSX(TRK.buf,+document.getElementById('tr_sheet').value);trkMap()})}
+function trkMap(){
+  const g=(TRK.grid||[]).filter(r=>r.some(c=>String(c).trim()!==''));
+  const box=document.getElementById('tr_map'),go=document.getElementById('tr_go');
+  if(g.length<2){box.innerHTML='<p class="neg">This sheet has no data rows.</p>';go.disabled=true;return}
+  const head=g[0].map(x=>String(x).trim()),norm=s=>s.toLowerCase().replace(/[^a-z]/g,'');
+  const find=re=>head.findIndex(h=>re.test(norm(h)));
+  let it=find(/^(articlenumber|article|trackingid|trackingno|trackingnumber|barcode|barcodeno|awb|consignment)/);
+  if(it<0){let best=-1,bn=0;head.forEach((_,c)=>{const n=g.slice(1).filter(r=>/^[A-Z]{2}\d{9}[A-Z]{2}$/.test(String(r[c]||'').trim().toUpperCase())).length;if(n>bn){bn=n;best=c}});it=best}
+  let st=find(/^(status|currentstatus|deliverystatus|shipmentstatus)$/);if(st<0)st=find(/status/);
+  let ev=find(/^(latestevent|lastevent)$/),eo=find(/^(latesteventon|lasteventon|eventon|eventdate)$/);
+  const opts=(sel,none)=>(none?'<option value="-1">— none —</option>':'<option value="-1">— choose —</option>')+head.map((h,i)=>`<option value="${i}" ${i===sel?'selected':''}>${esc(h||'Column '+(i+1))}</option>`).join('');
+  box.innerHTML=`<div class="row"><div><label>Tracking ID column *</label><select id="tr_c_id" onchange="trkPrev()">${opts(it)}</select></div>
+   <div><label>Status column *</label><select id="tr_c_st" onchange="trkPrev()">${opts(st)}</select></div>
+   <div><label>Latest event column <span class="mut">(optional)</span></label><select id="tr_c_ev" onchange="trkPrev()">${opts(ev,true)}</select></div>
+   <div><label>Event date column <span class="mut">(optional)</span></label><select id="tr_c_eo">${opts(eo,true)}</select></div></div><div id="tr_prev"></div>`;
+  trkPrev();
+}
+function trkRows(){
+  const g=(TRK.grid||[]).filter(r=>r.some(c=>String(c).trim()!==''));
+  const c=id=>+document.getElementById(id).value,ci=c('tr_c_id'),cs=c('tr_c_st'),ce=c('tr_c_ev'),co=c('tr_c_eo');
+  if(ci<0||cs<0)return [];
+  return g.slice(1).map(r=>({barcode:String(r[ci]||'').trim().toUpperCase(),status:String(r[cs]||'').trim(),event:ce>=0?String(r[ce]||'').trim():'',event_on:co>=0?String(r[co]||'').trim():''})).filter(r=>r.barcode);
+}
+function trkPrev(){
+  const rows=trkRows(),go=document.getElementById('tr_go'),box=document.getElementById('tr_prev');
+  if(!rows.length){box.innerHTML='<p class="neg">Choose the tracking ID and status columns.</p>';go.disabled=true;return}
+  const c={};rows.forEach(r=>c[r.status||'(blank)']=(c[r.status||'(blank)']||0)+1);
+  box.innerHTML=`<p><b>${rows.length}</b> parcels found · `+Object.entries(c).map(([k,n])=>`${esc(k)} ${n}`).join(' · ')+`</p>
+   ${table([{h:'Tracking ID',f:r=>esc(r.barcode)},{h:'Status',f:r=>esc(r.status)},{h:'Latest event',f:r=>esc(r.event)}],rows.slice(0,5))}<p class="mut">First 5 rows shown.</p>`;
+  go.disabled=false;
+}
+async function trkUpdate(){
+  await act(async()=>{
+    const rows=trkRows();if(!rows.length)throw new Error('Nothing to update');
+    const r=await api('tracking/update-status','POST',{rows});
+    document.getElementById('tr_res').innerHTML=`<div class="card" style="margin-top:12px"><b class="pos">Done.</b> ${r.updated} updated · ${r.unchanged} already up to date${r.orders_delivered?` · ${r.orders_delivered} order(s) marked delivered`:''}${r.no_status?` · ${r.no_status} had no status`:''}
+     ${r.not_found?`<p class="neg">${r.not_found} tracking ID(s) are not in the app and were skipped${r.not_found_ids.length?': '+esc(r.not_found_ids.join(', '))+(r.not_found>r.not_found_ids.length?' …':''):''}</p>`:''}</div>`;
+    document.getElementById('tr_go').disabled=true;toast(r.updated+' statuses updated');
+    if(document.getElementById('tr'))loadShip();
+  });
 }
 async function doImport(){await act(async()=>{const r=await api('tracking/import','POST',{csv:val('t_csv')});closeModal();toast(`Processed ${r.processed}, new events ${r.new_events}`);route()})}
 

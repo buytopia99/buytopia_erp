@@ -461,6 +461,19 @@ ids_ud = ud["text"].split(", ") if ud["text"] else []
 check("undelivered list has no delivered parcel", s == 200 and ud["count"] == len(ids_ud) and all(x["barcode"] not in ids_ud for x in alls if (x["current_status"] or "").lower() == "delivered"))
 check("undelivered list keeps other statuses", all(x["barcode"] in ids_ud for x in alls if (x["current_status"] or "").lower() not in ("delivered",) and x["order_code"] is None or (x["current_status"] or "").lower() in ("not delivered", "in transit")))
 
+# ---------- status update from the India Post sheet ----------
+s, so = call("POST", "orders", {"customer_name": "Stat S", "mobile": "9111111301", "payment_method": "COD", "items": [{"product_id": 8, "qty": 1}]})
+call("POST", "orders/bulk-status", {"order_ids": [so["order_id"]], "status": "in_dispatch"})
+call("POST", f"orders/{so['order_id']}/tracking", {"barcode": "EL930001234IN"})
+s, up = call("POST", "tracking/update-status", {"rows": [
+    {"barcode": "el930001234in", "status": "In Transit", "event": "Received at hub", "event_on": "01/12/2026 10:20:30"},
+    {"barcode": "ZZ000000000IN", "status": "Delivered"}]})
+sh = next(x for x in call("GET", "shipments?q=EL930001234IN")[1])
+check("status updated by tracking ID, unknown skipped", s == 200 and up["updated"] == 1 and up["not_found"] == 1 and sh["current_status"] == "In Transit" and sh["last_event_text"] == "Received at hub" and sh["last_event_at"].startswith("2026-12-01"), str(up))
+s, up = call("POST", "tracking/update-status", {"rows": [{"barcode": "EL930001234IN", "status": "Delivered"}]})
+check("delivered status marks the order delivered", up["orders_delivered"] == 1 and call("GET", f"orders/{so['order_id']}")[1]["status"] == "delivered", str(up))
+check("same status again is unchanged", call("POST", "tracking/update-status", {"rows": [{"barcode": "EL930001234IN", "status": "Delivered"}]})[1]["unchanged"] == 1)
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")

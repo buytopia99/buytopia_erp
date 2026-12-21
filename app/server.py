@@ -1105,6 +1105,53 @@ def shipment_events(db, params, q, body):
     return rows(db, "SELECT * FROM tracking_event WHERE shipment_id=? ORDER BY seen_at DESC, event_id DESC", (params["id"],))
 
 
+def _post_date(text):
+    text = str(text or "").strip()
+    for fmt in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(text, fmt).strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            pass
+    return None
+
+
+@route("POST", "/api/tracking/update-status")
+def tracking_update_status(db, params, q, body):
+    """Update the status of existing parcels from the India Post bulk tracking sheet. Only tracking ID and status are needed;
+    the latest event text and date are used when the sheet has them. Unknown tracking IDs are reported, not created."""
+    items = body.get("rows") or []
+    if not items:
+        raise ApiError("the file has no rows to update")
+    updated = unchanged = delivered = blank = 0
+    missing = []
+    for it in items[:10000]:
+        bc = str(it.get("barcode") or "").strip().upper()
+        st = str(it.get("status") or "").strip()
+        if not bc:
+            continue
+        ship = one(db, "SELECT * FROM shipment WHERE barcode=?", (bc,))
+        if not ship:
+            missing.append(bc)
+            continue
+        if not st:
+            blank += 1
+            continue
+        event = str(it.get("event") or "").strip() or None
+        on = _post_date(it.get("event_on"))
+        if (ship["current_status"] or "") != st or (event and ship["last_event_text"] != event):
+            db.execute("UPDATE shipment SET current_status=?, last_event_text=COALESCE(?, last_event_text), last_event_at=COALESCE(?, last_event_at) WHERE shipment_id=?",
+                       (st, event, on, ship["shipment_id"]))
+            updated += 1
+        else:
+            unchanged += 1
+        if event:
+            db.execute("INSERT OR IGNORE INTO tracking_event (shipment_id, seen_at, status, event_text) VALUES (?,?,?,?)", (ship["shipment_id"], on or now(), st, event))
+        if st.lower() == "delivered" and ship["order_id"]:
+            delivered += db.execute("UPDATE sales_order SET status='delivered' WHERE order_id=? AND status IN ('new','in_dispatch','label_printed','packed','dispatched')",
+                                    (ship["order_id"],)).rowcount
+    return {"updated": updated, "unchanged": unchanged, "not_found": len(missing), "not_found_ids": missing[:20], "no_status": blank, "orders_delivered": delivered}
+
+
 @route("POST", "/api/tracking/import")
 def tracking_import(db, params, q, body):
     need(body, "csv")
