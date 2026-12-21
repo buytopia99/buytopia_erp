@@ -1,9 +1,10 @@
 {
-  "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }],
-  "functions": {
-    "api/index.py": {
-      "maxDuration": 60,
-      "includeFiles": "{app/**,schema/**}"
+  "builds": [
+    {
+      "src": "api/index.py",
+      "use": "@vercel/python",
+      "config": { "maxDuration": 60, "includeFiles": ["app/**", "schema/**"] }
     }
-  }
+  ],
+  "routes": [{ "src": "/(.*)", "dest": "/api/index.py" }]
 }

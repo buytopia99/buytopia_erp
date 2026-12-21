@@ -20,7 +20,8 @@ from datetime import datetime, date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-from sheetstore import SheetStore, SharedConn
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # lets sheetstore be found however this file is loaded (Vercel too)
+from sheetstore import SheetStore, SharedConn  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.environ.get("ERP_DB", os.path.join(ROOT, "data", "erp.db"))
