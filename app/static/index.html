@@ -9,6 +9,7 @@
 <link rel="apple-touch-icon" href="/favicon.png">
 <style>
 @keyframes spin{to{transform:rotate(360deg)}}
+.ptab{table-layout:fixed;width:100%;min-width:1250px}.ptab input,.ptab select{width:100%;min-width:0;box-sizing:border-box}.ptab td{vertical-align:top;overflow-wrap:anywhere}.ptab input[type=checkbox]{width:auto}
 .reload{margin:8px 14px 0;padding:7px 10px;border:1px solid rgba(201,169,92,.6);background:transparent;color:#C9A95C;border-radius:6px;font-size:12px;cursor:pointer;width:calc(100% - 28px)}.reload:hover{background:rgba(201,169,92,.15)}.reload:disabled{opacity:.6;cursor:wait}
 @keyframes slide{from{background-position:-40% 0}to{background-position:140% 0}}
 #topbar{position:fixed;top:0;left:0;width:100%;height:3px;z-index:9999;opacity:0;transition:opacity .15s;pointer-events:none;background:linear-gradient(90deg,transparent,#C9A95C,#1E3A6E,transparent);background-size:40% 100%;background-repeat:no-repeat;animation:slide 1s linear infinite}
@@ -491,8 +492,8 @@ function pasteOrders(){
    </div>
   <div class="bar"><button class="b g" onclick="extractPaste()">Extract customers</button><button class="b o" onclick="closeModal()">Cancel</button><span class="mut">Nothing is saved until you press Save orders.</span></div>
   <div id="pres"></div>`);
-  const m=document.querySelector('.modal');m.style.padding='14px 14px';   // use the whole screen so the review table is not cramped
-  const d=m.firstElementChild;d.style.maxWidth='none';d.style.minHeight='calc(100vh - 28px)';d.style.boxSizing='border-box';
+  const m=document.querySelector('.modal');m.style.padding='0';   // true full screen, edge to edge, so the review table is not cramped
+  const d=m.firstElementChild;d.style.maxWidth='none';d.style.width='100vw';d.style.minHeight='100vh';d.style.boxSizing='border-box';d.style.borderRadius='0';d.style.padding='20px 28px';
 }
 async function extractPaste(){
   await act(async()=>{
@@ -526,18 +527,18 @@ function renderPaste(engine,note){
   const price=r=>{const p=PRODUCTS.find(x=>x.product_id===r.product_id);return p&&r.qty?p.selling_price*r.qty:''};
   $('#pres').innerHTML=`<h2 style="margin-top:16px">${PASTE.length} customers found <span class="mut">(${engine==='gemini'?'read by Gemini':engine==='file'?'from your file':'read by basic parser'})</span></h2>
   ${note?`<p class="neg">${esc(note)}</p>`:''}
-  <div class="tw"><table><thead><tr><th></th><th>Name</th><th>Mobile</th><th>Address 1</th><th>Address 2</th><th>Address 3</th><th>PIN</th><th>Pay</th><th>Product</th><th>Qty</th><th>Amount ₹</th><th>Check</th></tr></thead><tbody>${PASTE.map((r,i)=>`<tr style="${pasteFlags(r).length?'background:#fff7e6':''}">
+  <div class="tw"><table class="ptab"><colgroup><col style="width:3%"><col style="width:10%"><col style="width:10%"><col style="width:14%"><col style="width:10%"><col style="width:10%"><col style="width:8%"><col style="width:7%"><col style="width:11%"><col style="width:4%"><col style="width:6%"><col style="width:7%"></colgroup><thead><tr><th></th><th>Name</th><th>Mobile</th><th>Address 1</th><th>Address 2</th><th>Address 3</th><th>PIN</th><th>Pay</th><th>Product</th><th>Qty</th><th>Amount ₹</th><th>Check</th></tr></thead><tbody>${PASTE.map((r,i)=>`<tr style="${pasteFlags(r).length?'background:#fff7e6':''}">
    <td><input type="checkbox" ${r.use?'checked':''} onchange="PASTE[${i}].use=this.checked" style="width:auto"></td>
-   <td><input value="${esc(r.name)}" style="min-width:110px" onchange="PASTE[${i}].name=this.value"></td>
-   <td><input value="${esc(r.mobile)}" style="min-width:110px" onchange="PASTE[${i}].mobile=this.value"></td>
-   <td><input style="min-width:150px" value="${esc(r.address)}" onchange="PASTE[${i}].address=this.value"></td>
-   <td><input style="min-width:120px" value="${esc(r.address2||'')}" onchange="PASTE[${i}].address2=this.value"></td>
-   <td><input style="min-width:120px" value="${esc(r.address3||'')}" onchange="PASTE[${i}].address3=this.value"></td>
-   <td><input value="${esc(r.pincode)}" style="width:80px" onchange="PASTE[${i}].pincode=this.value"></td>
-   <td><select style="min-width:84px" onchange="PASTE[${i}].payment_method=this.value"><option value="" ${!r.payment_method?'selected':''}></option><option ${r.payment_method==='COD'?'selected':''}>COD</option><option ${r.payment_method==='PREPAID'?'selected':''}>PREPAID</option></select></td>
-   <td><select data-new="product" style="min-width:140px" onchange="pasteProduct(${i},this.value)"><option value=""></option>${pr.map(p=>`<option value="${p.product_id}" ${p.product_id===r.product_id?'selected':''}>${esc(p.name)}</option>`).join('')}${NO('product')}</select></td>
-   <td><input id="pqty${i}" type="number" min="1" value="${r.qty??''}" style="width:60px" oninput="pasteQty(${i},this.value)"></td>
-   <td><input id="pam${i}" type="number" step="0.01" value="${r.amount??''}" placeholder="${price(r)}" style="width:90px" oninput="pasteAmt(${i},this.value)"></td>
+   <td><input value="${esc(r.name)}" onchange="PASTE[${i}].name=this.value"></td>
+   <td><input value="${esc(r.mobile)}" onchange="PASTE[${i}].mobile=this.value"></td>
+   <td><input value="${esc(r.address)}" onchange="PASTE[${i}].address=this.value"></td>
+   <td><input value="${esc(r.address2||'')}" onchange="PASTE[${i}].address2=this.value"></td>
+   <td><input value="${esc(r.address3||'')}" onchange="PASTE[${i}].address3=this.value"></td>
+   <td><input value="${esc(r.pincode)}" onchange="PASTE[${i}].pincode=this.value"></td>
+   <td><select onchange="PASTE[${i}].payment_method=this.value"><option value="" ${!r.payment_method?'selected':''}></option><option ${r.payment_method==='COD'?'selected':''}>COD</option><option ${r.payment_method==='PREPAID'?'selected':''}>PREPAID</option></select></td>
+   <td><select data-new="product" onchange="pasteProduct(${i},this.value)"><option value=""></option>${pr.map(p=>`<option value="${p.product_id}" ${p.product_id===r.product_id?'selected':''}>${esc(p.name)}</option>`).join('')}${NO('product')}</select></td>
+   <td><input id="pqty${i}" type="number" min="1" value="${r.qty??''}" oninput="pasteQty(${i},this.value)"></td>
+   <td><input id="pam${i}" type="number" step="0.01" value="${r.amount??''}" placeholder="${price(r)}" oninput="pasteAmt(${i},this.value)"></td>
    <td id="pck${i}" class="${pasteFlags(r).length?'neg':'pos'}">${pasteCheckHTML(r)}</td></tr>`).join('')}</tbody></table></div>
   <p class="mut">Payment starts as COD. Product, qty and amount are only filled if they were in your text. When you choose a product yourself, qty becomes 1 and the amount becomes its selling price; changing the qty updates the amount. An amount that came from your text, or that you type, is kept. Untick rows you do not want.</p>
   <div class="bar"><button class="b g" onclick="savePaste()">Save orders</button></div>`;
