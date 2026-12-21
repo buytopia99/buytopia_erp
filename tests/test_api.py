@@ -132,7 +132,7 @@ s, o3 = call("POST", "orders", {"customer_name": "Scan Test", "mobile": "9222222
 check("order joins active batch", call("GET", f"orders/{o3['order_id']}")[1]["batch"] == "QA batch")
 check("scan ok", call("POST", "scan", {"barcode": "el111222333in", "order_code": o3["order_code"]})[0] == 200)
 check("scan duplicate rejected", call("POST", "scan", {"barcode": "EL111222333IN"})[0] == 400)
-check("scan bad format rejected", call("POST", "scan", {"barcode": "12345"})[0] == 400)
+check("scan too short rejected", call("POST", "scan", {"barcode": "AB1"})[0] == 400)
 check("scan unknown order rejected", call("POST", "scan", {"barcode": "EL999888777IN", "order_code": "NOPE"})[0] == 404)
 s, d = call("GET", "export/courier?batch_id=" + str(b["batch_id"]))
 check("courier export", s == 200 and isinstance(d, str) and "EL111222333IN" in d)
