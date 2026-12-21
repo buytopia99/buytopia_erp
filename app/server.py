@@ -1011,6 +1011,9 @@ def scan(db, params, q, body):
             raise ApiError(f"order {order['order_code']} already has tracking ID {had['barcode']}")
     db.execute("INSERT INTO packing_scan (product_id, tracking_barcode, scanned_at, order_id) VALUES (?,?,?,?)",
                (body.get("product_id") or None, barcode, now(), order["order_id"] if order else None))
+    db.execute("DELETE FROM scan_pending WHERE barcode=?", (barcode,))
+    if order:
+        db.execute("DELETE FROM scan_pending WHERE order_code=? COLLATE NOCASE", (order["order_code"],))
     ship = one(db, "SELECT * FROM shipment WHERE barcode=?", (barcode,))
     if not ship:
         db.execute("INSERT INTO shipment (barcode, order_id, service_id, cod_amount, booked_on) VALUES (?,?,?,?,?)",
@@ -1048,6 +1051,43 @@ def labels(db, params, q, body):
         o["lines"] = rows(db, """SELECT p.name AS product, l.qty, l.amount FROM sales_order_line l JOIN product p ON p.product_id=l.product_id
                                  WHERE l.order_id=? ORDER BY l.line_id""", (o["order_id"],))
     return {"company": one(db, "SELECT * FROM company_profile WHERE id=1"), "orders": orders}
+
+
+@route("GET", "/api/scan-pending")
+def scan_pending_list(db, params, q, body):
+    return rows(db, "SELECT order_code, customer, barcode, scanned_at FROM scan_pending ORDER BY pending_id DESC")
+
+
+@route("POST", "/api/scan-pending")
+def scan_pending_add(db, params, q, body):
+    """Remember a scanned pair so every device sees it before Update is pressed."""
+    need(body, "order_code")
+    need(body, "barcode")
+    barcode = body["barcode"].strip().upper()
+    code = body["order_code"].strip()
+    if not re.fullmatch(r"[A-Z0-9]{4,}", barcode):
+        raise ApiError("tracking ID needs at least 4 letters or numbers")
+    order = one(db, "SELECT order_id, order_code FROM sales_order WHERE order_code=? COLLATE NOCASE", (code,))
+    if not order:
+        raise ApiError("order not found: " + code, 404)
+    same = one(db, "SELECT order_code FROM scan_pending WHERE barcode=?", (barcode,))
+    if same:
+        if same["order_code"].upper() == order["order_code"].upper():
+            return {"ok": True}
+        raise ApiError(f"tracking ID {barcode} is already scanned for order {same['order_code']}")
+    if one(db, "SELECT 1 AS x FROM shipment WHERE barcode=?", (barcode,)) or one(db, "SELECT 1 AS x FROM packing_scan WHERE tracking_barcode=?", (barcode,)):
+        raise ApiError(f"tracking ID {barcode} is already used")
+    db.execute("DELETE FROM scan_pending WHERE order_code=? COLLATE NOCASE", (order["order_code"],))
+    db.execute("INSERT INTO scan_pending (order_code, customer, barcode, scanned_at) VALUES (?,?,?,?)",
+               (order["order_code"], (body.get("customer") or "")[:120], barcode, now()))
+    return {"ok": True}
+
+
+@route("POST", "/api/scan-pending/delete")
+def scan_pending_delete(db, params, q, body):
+    need(body, "barcode")
+    db.execute("DELETE FROM scan_pending WHERE barcode=?", (body["barcode"].strip().upper(),))
+    return {"ok": True}
 
 
 @route("GET", "/api/scans")

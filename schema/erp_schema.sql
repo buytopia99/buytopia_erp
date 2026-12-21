@@ -258,6 +258,15 @@ CREATE TABLE packing_scan (
     order_id         INTEGER REFERENCES sales_order (order_id)
 );
 
+-- Scanned order <-> tracking pairs waiting for "Update" on Packing & dispatch. Shared by every device (each browser also keeps a local copy for speed).
+CREATE TABLE scan_pending (
+    pending_id INTEGER PRIMARY KEY,
+    order_code TEXT NOT NULL,
+    customer   TEXT,
+    barcode    TEXT NOT NULL UNIQUE,
+    scanned_at TEXT NOT NULL
+);
+
 -- =============== 6. Finance =====================================
 CREATE TABLE loan_party (
     party_id   INTEGER PRIMARY KEY,

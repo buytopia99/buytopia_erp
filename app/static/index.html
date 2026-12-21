@@ -108,15 +108,16 @@ function busyOff(){
   clearTimeout(BUSY_TIMER);   // short grace so a chain of requests shows one continuous spinner
   BUSY_TIMER=setTimeout(()=>{if(PENDING)return;const bar=document.getElementById('topbar');if(bar)bar.classList.remove('on');if(BUSY_BTN){BUSY_BTN.classList.remove('busy');BUSY_BTN=null}},250);
 }
+let BG=false;   // true while a background refresh runs, so the progress bar and button spinners stay quiet
 async function api(path,method='GET',body){
-  busyOn();
+  const quiet=BG;if(!quiet)busyOn();
   try{
     const r=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
     const d=await r.json().catch(()=>({}));
     if(!r.ok)throw new Error(d.error||'Request failed');
     if(r.headers.get('X-Sheet-Sync')==='pending')toast('Saved here, but the Google Sheet could not be updated yet. It will retry on the next change.',true);
     return d;
-  }finally{busyOff()}
+  }finally{if(!quiet)busyOff()}
 }
 function toast(msg,err){const t=document.createElement('div');t.className='toast'+(err?' err':'');t.textContent=msg;document.body.appendChild(t);setTimeout(()=>t.remove(),3200)}
 async function act(fn){try{return await fn()}catch(e){toast(e.message,true)}}
@@ -1006,7 +1007,10 @@ VIEWS.dispatch=async v=>{
    {k:'status',label:'Status',type:'select',opts:[['','In dispatch + label printed'],['in_dispatch','In dispatch (not printed)'],['label_printed','Label printed']]},
    {k:'payment',label:'Payment',type:'select',opts:[['','All'],['COD','COD'],['PREPAID','Prepaid']]}],loadDispatch,true)+
   `<div id="dq_bar"></div><div id="dq"></div></div>`;
-  renderPending();loadDispatch();loadRecentScans();
+  renderPending();loadDispatch();loadRecentScans();pendPush().then(pendPull);
+  clearInterval(window._pendT);window._pendT=setInterval(pendTick,8000);
+  clearInterval(window._dqT);window._dqT=setInterval(()=>{if(!document.getElementById('dq')){clearInterval(window._dqT);return}dispatchRefresh()},30000);
+  if(!window._visHook){window._visHook=true;document.addEventListener('visibilitychange',()=>{if(!document.hidden&&document.getElementById('scan_pending')){pendTick();dispatchRefresh()}})}
   setTimeout(()=>{const o=document.getElementById('s_o');if(o)o.focus()},300);
   await loadScanCache();
 };
@@ -1211,6 +1215,43 @@ let SCAN_ORDER=null,SCAN_CACHE=new Map(),SCAN_CACHE_READY=false;
 const PEND_KEY='bt_scan_pending';
 function pendGet(){try{return JSON.parse(localStorage.getItem(PEND_KEY)||'[]')}catch(e){return []}}
 function pendSet(a){localStorage.setItem(PEND_KEY,JSON.stringify(a))}
+/* Scanned pairs are kept in this browser at once (fast, works offline) and also sent to the server, so every device sees the same waiting list. */
+const PEND_DEL_KEY='bt_scan_pending_del';
+function delGet(){try{return JSON.parse(localStorage.getItem(PEND_DEL_KEY)||'[]')}catch(e){return []}}
+function delSet(a){localStorage.setItem(PEND_DEL_KEY,JSON.stringify(a))}
+let PEND_BUSY=false;
+function pendAdd(item){const p=pendGet();p.unshift({...item,synced:false});pendSet(p);pendPush()}
+function pendRemove(barcode){pendSet(pendGet().filter(x=>x.barcode!==barcode));const d=delGet();if(!d.includes(barcode))d.push(barcode);delSet(d);pendPush()}
+async function pendPush(){   // send unsent scans and deletions to the server (retried by the timer if offline)
+  if(PEND_BUSY)return;PEND_BUSY=true;
+  try{
+    for(const r of pendGet().filter(x=>!x.synced).reverse()){
+      try{await api('scan-pending','POST',{order_code:r.order_code,customer:r.customer,barcode:r.barcode});pendSet(pendGet().map(x=>x.barcode===r.barcode?{...x,synced:true}:x))}
+      catch(e){if(/already|not found/i.test(e.message)){pendSet(pendGet().filter(x=>x.barcode!==r.barcode));scanMsg('warn','⚠ '+esc(e.message)+' — '+esc(r.order_code)+' was removed from the waiting list.');renderPending()}else break}
+    }
+    for(const b of delGet()){try{await api('scan-pending/delete','POST',{barcode:b});delSet(delGet().filter(x=>x!==b))}catch(e){break}}
+  }finally{PEND_BUSY=false}
+}
+async function pendPull(){   // bring in pairs scanned on other devices; drop pairs another device already updated or deleted
+  if(PEND_BUSY)return;
+  let server;try{server=await api('scan-pending')}catch(e){return}
+  const del=delGet(),local=pendGet(),onServer=new Set(server.map(x=>x.barcode));
+  const keep=local.filter(x=>!x.synced||onServer.has(x.barcode));
+  const have=new Set(keep.map(x=>x.barcode));
+  const add=server.filter(x=>!have.has(x.barcode)&&!del.includes(x.barcode)).map(x=>({order_code:x.order_code,customer:x.customer,barcode:x.barcode,at:x.scanned_at,synced:true}));
+  const merged=[...keep,...add].sort((a,b)=>String(b.at).localeCompare(String(a.at)));
+  if(JSON.stringify(merged.map(x=>x.barcode))!==JSON.stringify(local.map(x=>x.barcode))){pendSet(merged);renderPending()}
+}
+function pendTick(){
+  if(!document.getElementById('scan_pending')){clearInterval(window._pendT);window._pendT=null;return}
+  if(document.hidden)return;
+  BG=true;pendPush().then(pendPull).finally(()=>{BG=false});
+}
+function dispatchRefresh(){   // refresh the queue and the scan lookup without disturbing edits, selections or open dialogs
+  if(!document.getElementById('dq')||document.hidden)return;
+  if(Object.keys(DQ_EDIT).length||Object.keys(DQ_PACK).length||SEL.dq.size||document.querySelector('.modal'))return;
+  BG=true;Promise.all([loadDispatch(),loadScanCache()]).catch(()=>{}).finally(()=>{BG=false});
+}
 window.addEventListener('beforeunload',e=>{if(pendGet().length){e.preventDefault();e.returnValue=''}});
 async function loadScanCache(){
   const d=await api('orders?limit=5000&statuses=in_dispatch,label_printed');
@@ -1257,7 +1298,7 @@ function scanTracking(){
   const pend=pendGet(),o=SCAN_ORDER;
   if(!/^[A-Z0-9]{4,}$/.test(bc)){scanMsg('warn','⚠ <b>'+esc(bc)+'</b> is not a valid tracking ID (minimum 4 letters or numbers). <b>'+esc(o.order_code)+'</b> was not saved.');scanReset();return}
   if(pend.some(p=>p.barcode===bc)){scanMsg('warn','⚠ Tracking ID <b>'+esc(bc)+'</b> is already scanned for another order. <b>'+esc(o.order_code)+'</b> was not saved.');scanReset();return}
-  pend.unshift({order_code:o.order_code,customer:o.customer,barcode:bc,at:new Date().toISOString()});pendSet(pend);
+  pendAdd({order_code:o.order_code,customer:o.customer,barcode:bc,at:new Date().toISOString()});
   scanMsg('ok','✔ Scanned: <b>'+esc(o.order_code)+'</b> ↔ <b>'+esc(bc)+'</b> — press <b>Update</b> to save to the database');
   scanReset();renderPending();
 }
@@ -1265,9 +1306,9 @@ function renderPending(){
   const h=document.getElementById('scan_pending');if(!h)return;
   const p=pendGet();
   h.innerHTML=`<div class="bar" style="margin:14px 0 4px;align-items:center"><h2 style="margin:0">Scanned pairs ${p.length?`<span class="tag">${p.length} waiting</span>`:''}</h2><span style="margin-left:auto"></span><button class="b g" ${p.length?'':'disabled'} onclick="updatePending()">Update (${p.length})</button></div>`+
-  (p.length?`<p class="mut" style="margin:0 0 6px">Saved only in this browser for now. Press <b>Update</b> to send them to the database.</p>`+table([{h:'Product ID',f:r=>esc(r.order_code)},{h:'Customer',f:r=>esc(r.customer||'')},{h:'Tracking ID',f:r=>esc(r.barcode)},{h:'Status',f:r=>r.err?`<span class="neg">${esc(r.err)}</span>`:'<span class="mut">waiting</span>'},{h:'',f:r=>`<button class="b o s" onclick="delPending('${esc(r.order_code)}')">Delete</button>`}],p):'<p class="mut">No scanned pairs waiting.</p>');
+  (p.length?`<p class="mut" style="margin:0 0 6px">Shared with your other devices. Press <b>Update</b> to send them to the database.</p>`+table([{h:'Product ID',f:r=>esc(r.order_code)},{h:'Customer',f:r=>esc(r.customer||'')},{h:'Tracking ID',f:r=>esc(r.barcode)},{h:'Status',f:r=>r.err?`<span class="neg">${esc(r.err)}</span>`:'<span class="mut">waiting</span>'},{h:'',f:r=>`<button class="b o s" onclick="delPending('${esc(r.order_code)}')">Delete</button>`}],p):'<p class="mut">No scanned pairs waiting.</p>');
 }
-function delPending(code){pendSet(pendGet().filter(p=>p.order_code!==code));scanMsg('','');renderPending();const o=document.getElementById('s_o');if(o)o.focus()}
+function delPending(code){const it=pendGet().find(p=>p.order_code===code);if(it)pendRemove(it.barcode);scanMsg('','');renderPending();const o=document.getElementById('s_o');if(o)o.focus()}
 async function updatePending(){
   const p=pendGet();if(!p.length)return;
   const btn=document.querySelector('#scan_pending .b.g');if(btn){btn.disabled=true;btn.textContent='Updating…'}
