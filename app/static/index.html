@@ -115,6 +115,54 @@ function toast(msg,err){const t=document.createElement('div');t.className='toast
 async function act(fn){try{return await fn()}catch(e){toast(e.message,true)}}
 function modal(html){$('#modal').innerHTML='<div class="modal" onclick="if(event.target===this)closeModal()"><div>'+html+'</div></div>'}
 function closeModal(){$('#modal').innerHTML=''}
+/* ---- "+ New …" inside a dropdown: opens the form of the linked table on top of the current form; when saved, the new item is selected ---- */
+const NEWLBL={packing:'packing material',product:'product',batch:'batch',category:'category'};
+const NA=k=>`data-new="${k}"`,NO=k=>`<option value="__new__">+ New ${NEWLBL[k]}…</option>`;
+const CB={};
+function childModal(kind,html){
+  const d=document.createElement('div');d.className='child-layer';d.dataset.kind=kind;
+  d.innerHTML='<div class="modal" style="z-index:'+(15+document.querySelectorAll('.child-layer').length)+'" onclick="if(event.target===this)formCancelTop()"><div>'+html+'</div></div>';
+  document.body.appendChild(d);setTimeout(()=>{const i=d.querySelector('input,select,textarea');i&&i.focus()},50);
+}
+function closeChild(){const l=document.querySelectorAll('.child-layer');if(l.length)l[l.length-1].remove()}
+function formShow(kind,cb,html){CB[kind]=cb||null;cb?childModal(kind,html):modal(html)}
+function formEnd(kind,rec,msg){const cb=CB[kind];CB[kind]=null;if(cb){closeChild();if(msg)toast(msg);cb(rec)}else{closeModal();if(msg)toast(msg);route()}}
+function formCancel(kind){const cb=CB[kind];CB[kind]=null;if(cb){closeChild();cb(null)}else closeModal()}
+function formCancelTop(){const l=document.querySelectorAll('.child-layer');if(l.length)formCancel(l[l.length-1].dataset.kind)}
+const NEWK={
+  packing:{open:cb=>pmForm(null,cb),
+    refresh:async id=>{const m=await api('packing-materials');DQ_MATS=m;window._pm=m;if(typeof SPLIT!=='undefined'&&SPLIT&&SPLIT.pm)SPLIT.pm=m.filter(x=>x.is_active);return m.find(x=>x.material_id===id)},
+    opt:(r,s)=>[r.material_id,s.id==='p_pk'?`${r.material_key} (${r.kind}, ${r.length_cm}×${r.width_cm}×${r.height_cm} cm)`:r.material_key]},
+  product:{open:cb=>productForm(cb),
+    refresh:async id=>{await loadRef();return PRODUCTS.find(x=>x.product_id===id)},
+    opt:r=>[r.product_id,`${r.name} (stock ${r.stock??0})`,{price:r.selling_price}]},
+  batch:{open:cb=>batchForm(cb),
+    refresh:async id=>{const b=await api('batches');window._batches=b;return b.find(x=>x.batch_id===id)},
+    opt:r=>[r.batch_id,r.name]},
+  category:{open:cb=>categoryForm(cb),
+    refresh:async id=>{const c=await api('categories');window._cats=c;return c.find(x=>x.category_id===id)},
+    opt:r=>[r.category_id,r.name]}
+};
+document.addEventListener('change',e=>{
+  const s=e.target;
+  if(!(s instanceof HTMLSelectElement))return;
+  if(s.value!=='__new__'){s.dataset.prev=s.value;return}
+  e.stopImmediatePropagation();e.stopPropagation();
+  const kind=s.dataset.new,k=NEWK[kind];if(!k)return;
+  const prev=s.dataset.prev??((s.querySelector('option[selected]')||s.options[0]).value);
+  s.value=prev==='__new__'?'':prev;
+  k.open(async rec=>{
+    if(!rec)return;                                   // cancelled: the dropdown stays as it was
+    const r=await k.refresh(rec.id??rec.product_id??rec.batch_id??rec.category_id??rec.material_id);
+    if(!r)return;
+    document.querySelectorAll(`select[data-new="${kind}"]`).forEach(x=>{
+      if(x.querySelector(`option[value="${k.opt(r,x)[0]}"]`))return;
+      const [v,t,d]=k.opt(r,x),o=document.createElement('option');o.value=v;o.textContent=t;if(d&&d.price!=null)o.dataset.price=d.price;
+      const nw=x.querySelector('option[value="__new__"]');x.insertBefore(o,nw);
+    });
+    s.value=k.opt(r,s)[0];s.dispatchEvent(new Event('change',{bubbles:true}));
+  });
+},true);
 const tag=s=>`<span class="tag ${esc(String(s).replace(/ /g,''))}">${esc(String(s).replace(/_/g,' '))}</span>`;
 const val=id=>document.getElementById(id).value;
 
@@ -301,7 +349,7 @@ async function loadReturns(){
    {h:'Order',f:r=>r.order_id?`<a href="#" onclick="orderDetail(${r.order_id});return false">${esc(r.order_code)}</a>`:'<span class="mut">not linked</span>',s:r=>r.order_code||''}],data,null,'returns');
 }
 function itemRow(){
-  return `<div class="it"><select class="ip" onchange="itemPrice(this)">${PRODUCTS.filter(p=>p.is_active).map(p=>`<option value="${p.product_id}" data-price="${p.selling_price}">${esc(p.name)} (stock ${p.stock})</option>`).join('')}</select>
+  return `<div class="it"><select class="ip" data-new="product" onchange="itemPrice(this)">${PRODUCTS.filter(p=>p.is_active).map(p=>`<option value="${p.product_id}" data-price="${p.selling_price}">${esc(p.name)} (stock ${p.stock})</option>`).join('')}${NO('product')}</select>
   <input class="iq" type="number" min="1" value="1" oninput="itemPrice(this)"><input class="ia" type="number" step="0.01" placeholder="Amount"><button class="b o s" onclick="this.parentNode.remove()">✕</button></div>`;
 }
 function itemPrice(el){
@@ -353,7 +401,7 @@ async function orderDetail(id){
 }
 function editItemRow(l){
   const opts=PRODUCTS.filter(p=>p.is_active||p.product_id===l.product_id).map(p=>`<option value="${p.product_id}" data-price="${p.selling_price}" ${p.product_id===l.product_id?'selected':''}>${esc(p.name)} (stock ${p.stock})</option>`).join('');
-  return `<div class="it" data-line="${l.line_id||''}"><select class="ip" onchange="itemPrice(this)">${opts}</select><input class="iq" type="number" min="1" value="${l.qty}" oninput="itemPrice(this)"><input class="ia" type="number" step="0.01" value="${l.amount}" placeholder="Amount"><button class="b o s" onclick="this.parentNode.remove()">✕</button></div>`;
+  return `<div class="it" data-line="${l.line_id||''}"><select class="ip" data-new="product" onchange="itemPrice(this)">${opts}${NO('product')}</select><input class="iq" type="number" min="1" value="${l.qty}" oninput="itemPrice(this)"><input class="ia" type="number" step="0.01" value="${l.amount}" placeholder="Amount"><button class="b o s" onclick="this.parentNode.remove()">✕</button></div>`;
 }
 async function editOrderForm(id){
   await act(async()=>{
@@ -370,7 +418,7 @@ async function editOrderForm(id){
     <div class="row"><div><label>Order date</label><input id="e_date" type="date" value="${esc((o.ordered_at||'').slice(0,10))}"></div>
      <div><label>Payment</label><select id="e_pay"><option ${o.payment_method==='COD'?'selected':''}>COD</option><option ${o.payment_method==='PREPAID'?'selected':''}>PREPAID</option></select></div>
      <div><label>Parcel type</label><select id="e_svc"><option value="">—</option>${SERVICES.map(s=>`<option value="${s.service_id}" ${s.service_id===o.service_id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></div>
-     <div><label>Batch</label><select id="e_batch"><option value="">—</option>${batches.map(b=>`<option value="${b.batch_id}" ${b.batch_id===o.batch_id?'selected':''}>${esc(b.name)}</option>`).join('')}</select></div></div>
+     <div><label>Batch</label><select id="e_batch" data-new="batch"><option value="">—</option>${batches.map(b=>`<option value="${b.batch_id}" ${b.batch_id===o.batch_id?'selected':''}>${esc(b.name)}</option>`).join('')}${NO('batch')}</select></div></div>
     <label>Products (amount may be edited for bundle prices)</label>
     ${locked?`<p class="mut">The products of a ${esc(o.status)} order cannot be changed.</p>`:`<div id="items" class="items">${o.lines.map(editItemRow).join('')}</div><button class="b o s" onclick="addItem()">+ Add product</button>`}
     <div class="row" style="margin-top:12px"><div style="grid-column:1/-1"><label>Notes</label><input id="e_notes" value="${esc(o.notes||'')}"></div></div>
@@ -475,7 +523,7 @@ function renderPaste(engine,note){
    <td><input style="min-width:130px" value="${esc(r.address3||'')}" onchange="PASTE[${i}].address3=this.value"></td>
    <td><input value="${esc(r.pincode)}" style="width:80px" onchange="PASTE[${i}].pincode=this.value"></td>
    <td><select onchange="PASTE[${i}].payment_method=this.value"><option value="" ${!r.payment_method?'selected':''}></option><option ${r.payment_method==='COD'?'selected':''}>COD</option><option ${r.payment_method==='PREPAID'?'selected':''}>PREPAID</option></select></td>
-   <td><select onchange="pasteProduct(${i},this.value)"><option value=""></option>${pr.map(p=>`<option value="${p.product_id}" ${p.product_id===r.product_id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></td>
+   <td><select data-new="product" onchange="pasteProduct(${i},this.value)"><option value=""></option>${pr.map(p=>`<option value="${p.product_id}" ${p.product_id===r.product_id?'selected':''}>${esc(p.name)}</option>`).join('')}${NO('product')}</select></td>
    <td><input id="pqty${i}" type="number" min="1" value="${r.qty??''}" style="width:60px" oninput="pasteQty(${i},this.value)"></td>
    <td><input id="pam${i}" type="number" step="0.01" value="${r.amount??''}" placeholder="${price(r)}" style="width:90px" oninput="pasteAmt(${i},this.value)"></td>
    <td id="pck${i}" class="${pasteFlags(r).length?'neg':'pos'}">${pasteCheckHTML(r)}</td></tr>`).join('')}</tbody></table></div>
@@ -745,18 +793,18 @@ function filterProducts(){
 }
 async function packOpts(sel){
   const m=await api('packing-materials');
-  return '<option value="">— none —</option>'+m.filter(x=>x.is_active||x.material_id===sel).map(x=>`<option value="${x.material_id}" ${x.material_id===sel?'selected':''}>${esc(x.material_key)} (${x.kind}, ${x.length_cm}×${x.width_cm}×${x.height_cm} cm)</option>`).join('');
+  return '<option value="">— none —</option>'+m.filter(x=>x.is_active||x.material_id===sel).map(x=>`<option value="${x.material_id}" ${x.material_id===sel?'selected':''}>${esc(x.material_key)} (${x.kind}, ${x.length_cm}×${x.width_cm}×${x.height_cm} cm)</option>`).join('')+NO('packing');
 }
-async function productForm(){
+async function productForm(cb){
   const po=await packOpts(null);
-  modal(`<h2>New product</h2><div class="row"><div><label>Name *</label><input id="p_n"></div><div><label>Cost</label><input id="p_c" type="number"></div><div><label>Selling price</label><input id="p_s" type="number"></div><div><label>MRP</label><input id="p_m" type="number"></div><div><label>Weight (grams)</label><input id="p_w" type="number" min="0" step="1" placeholder="e.g. 450"></div><div><label>Packing</label><select id="p_pk">${po}</select></div><div><label>Opening qty</label><input id="p_o" type="number" value="0"></div></div>
-  <div class="bar"><button class="b g" onclick="saveProduct()">Save</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
+  formShow('product',cb,`<h2>New product</h2><div class="row"><div><label>Name *</label><input id="p_n"></div><div><label>Cost</label><input id="p_c" type="number"></div><div><label>Selling price</label><input id="p_s" type="number"></div><div><label>MRP</label><input id="p_m" type="number"></div><div><label>Weight (grams)</label><input id="p_w" type="number" min="0" step="1" placeholder="e.g. 450"></div><div><label>Packing</label><select id="p_pk" data-new="packing">${po}</select></div><div><label>Opening qty</label><input id="p_o" type="number" value="0"></div></div>
+  <div class="bar"><button class="b g" onclick="saveProduct()">Save</button><button class="b o" onclick="formCancel('product')">Cancel</button></div>`);
 }
-async function saveProduct(){await act(async()=>{await api('products','POST',{name:val('p_n'),standard_cost:val('p_c'),selling_price:val('p_s'),mrp:val('p_m'),weight_g:val('p_w'),packing_material_id:val('p_pk'),opening_qty:val('p_o')});closeModal();toast('Product added');route()})}
+async function saveProduct(){await act(async()=>{const rec=await api('products','POST',{name:val('p_n'),standard_cost:val('p_c'),selling_price:val('p_s'),mrp:val('p_m'),weight_g:val('p_w'),packing_material_id:val('p_pk'),opening_qty:val('p_o')});formEnd('product',{product_id:rec.product_id},'Product added')})}
 async function priceForm(id){
   const p=window._prods.find(x=>x.product_id===id);
   const po=await packOpts(p.packing_material_id);
-  modal(`<h2>Edit ${esc(p.name)}</h2><div class="row"><div><label>Cost</label><input id="p_c" type="number" value="${p.standard_cost}"></div><div><label>Selling price</label><input id="p_s" type="number" value="${p.selling_price}"></div><div><label>MRP</label><input id="p_m" type="number" value="${p.mrp}"></div><div><label>Weight (grams)</label><input id="p_w" type="number" min="0" step="1" value="${p.weight_g??''}"></div><div><label>Packing</label><select id="p_pk">${po}</select></div><div><label>Low-stock limit</label><input id="p_l" type="number" value="${p.low_stock_limit}"></div></div>
+  modal(`<h2>Edit ${esc(p.name)}</h2><div class="row"><div><label>Cost</label><input id="p_c" type="number" value="${p.standard_cost}"></div><div><label>Selling price</label><input id="p_s" type="number" value="${p.selling_price}"></div><div><label>MRP</label><input id="p_m" type="number" value="${p.mrp}"></div><div><label>Weight (grams)</label><input id="p_w" type="number" min="0" step="1" value="${p.weight_g??''}"></div><div><label>Packing</label><select id="p_pk" data-new="packing">${po}</select></div><div><label>Low-stock limit</label><input id="p_l" type="number" value="${p.low_stock_limit}"></div></div>
   <div class="bar"><button class="b g" onclick="updProduct(${id})">Save</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
 }
 async function updProduct(id){await act(async()=>{await api('products/'+id,'PUT',{standard_cost:val('p_c'),selling_price:val('p_s'),mrp:val('p_m'),weight_g:val('p_w'),packing_material_id:val('p_pk'),low_stock_limit:val('p_l')});closeModal();toast('Saved');route()})}
@@ -784,20 +832,20 @@ function filterPm(){
    {h:'Active',f:r=>r.is_active?'<span class="tag done">Active</span>':'<span class="tag">Inactive</span>',s:r=>r.is_active},
    {h:'',f:r=>`<button class="b o s" onclick="pmForm(${r.material_id})">Edit</button> <button class="b o s" onclick="pmDelete(${r.material_id})">Delete</button>`}],d,null,'packing_materials');
 }
-function pmForm(id){
+function pmForm(id,cb){
   const p=id?window._pm.find(x=>x.material_id===id):{kind:'box',is_active:1};
-  modal(`<h2>${id?'Edit':'New'} packing material</h2><div class="row">
+  formShow('packing',cb,`<h2>${id?'Edit':'New'} packing material</h2><div class="row">
    <div><label>ID * <span class="mut">(unique)</span></label><input id="pm_k" value="${esc(p.material_key||'')}" placeholder="BOX-S"></div>
    <div><label>Type *</label><select id="pm_t"><option value="box" ${p.kind==='box'?'selected':''}>Box</option><option value="cover" ${p.kind==='cover'?'selected':''}>Cover</option></select></div></div>
   <div class="row"><div><label>Length (cm) *</label><input id="pm_len" type="number" step="0.1" min="0" value="${p.length_cm??''}"></div><div><label>Width (cm) *</label><input id="pm_w" type="number" step="0.1" min="0" value="${p.width_cm??''}"></div><div><label>Height (cm) *</label><input id="pm_h" type="number" step="0.1" min="0" value="${p.height_cm??''}"></div></div>
   <div class="row"><div><label>Note <span class="mut">(short description)</span></label><input id="pm_n" value="${esc(p.note||'')}" placeholder="e.g. for 1 grains container"></div></div>
   <label style="display:flex;gap:6px;align-items:center;margin:8px 0"><input id="pm_a" type="checkbox" style="width:auto" ${p.is_active?'checked':''}> Active</label>
-  <div class="bar"><button class="b g" onclick="pmSave(${id||0})">Save</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
+  <div class="bar"><button class="b g" onclick="pmSave(${id||0})">Save</button><button class="b o" onclick="formCancel('packing')">Cancel</button></div>`);
 }
 async function pmSave(id){
   await act(async()=>{
     const body={material_key:val('pm_k'),kind:val('pm_t'),length_cm:val('pm_len'),width_cm:val('pm_w'),height_cm:val('pm_h'),note:val('pm_n'),is_active:document.getElementById('pm_a').checked?1:0};
-    await api('packing-materials'+(id?'/'+id:''),id?'PUT':'POST',body);closeModal();toast('Saved');route();
+    const rec=await api('packing-materials'+(id?'/'+id:''),id?'PUT':'POST',body);formEnd('packing',{id:rec.material_id||id},'Saved');
   });
 }
 async function pmDelete(id){
@@ -833,7 +881,7 @@ async function purchaseForm(){
 }
 function addPItem(){
   const d=document.createElement('div');d.className='it';
-  d.innerHTML=`<select class="ip">${PRODUCTS.map(p=>`<option value="${p.product_id}">${esc(p.name)}</option>`).join('')}</select><input class="iq" type="number" min="1" placeholder="Qty"><input class="ia" type="number" step="0.01" placeholder="Unit cost"><button class="b o s" onclick="this.parentNode.remove()">✕</button>`;
+  d.innerHTML=`<select class="ip" data-new="product">${PRODUCTS.map(p=>`<option value="${p.product_id}">${esc(p.name)}</option>`).join('')}${NO('product')}</select><input class="iq" type="number" min="1" placeholder="Qty"><input class="ia" type="number" step="0.01" placeholder="Unit cost"><button class="b o s" onclick="this.parentNode.remove()">✕</button>`;
   document.getElementById('pitems').appendChild(d);
 }
 async function savePurchase(){
@@ -996,7 +1044,7 @@ function splitDraw(){
   <div class="tw"><table><thead><tr><th>Unit</th><th>Product</th><th>Parcel</th></tr></thead><tbody>${SPLIT.units.map((u,i)=>`<tr><td>${i+1}</td><td>${esc(u.product)}${u.qty>1?` <span class="mut">(${u.n} of ${u.qty})</span>`:''}</td><td><select onchange="splitSet(${i},this.value)" style="width:auto">${opts(u.g)}</select></td></tr>`).join('')}</tbody></table></div>
   <h3 style="margin:12px 0 4px">Result: ${gs.length} parcel${gs.length>1?'s':''}</h3>
   ${gs.map((g,i)=>`<div style="padding:6px 10px;margin:4px 0;background:#f1f5fb;border-radius:6px"><b>${esc(code(i))}</b> · ${g.items.map(it=>{const u=SPLIT.units.find(x=>x.line_id===it.line_id);return esc(u.product)+' ×'+it.qty}).join(', ')}
-   <div style="margin-top:4px"><label style="display:inline">Packing</label> <select onchange="splitPack(${g.g},this.value)" style="width:auto"><option value="">— none —</option>${SPLIT.pm.map(m=>`<option value="${m.material_id}" ${String(m.material_id)===String(g.pack)?'selected':''}>${esc(m.material_key)} (${m.kind}, ${m.length_cm}×${m.width_cm}×${m.height_cm} cm)</option>`).join('')}</select></div></div>`).join('')}
+   <div style="margin-top:4px"><label style="display:inline">Packing</label> <select data-new="packing" onchange="splitPack(${g.g},this.value)" style="width:auto"><option value="">— none —</option>${SPLIT.pm.map(m=>`<option value="${m.material_id}" ${String(m.material_id)===String(g.pack)?'selected':''}>${esc(m.material_key)} (${m.kind}, ${m.length_cm}×${m.width_cm}×${m.height_cm} cm)</option>`).join('')}${NO('packing')}</select></div></div>`).join('')}
   <div class="bar" style="margin-top:12px"><button class="b g" ${gs.length<2?'disabled':''} onclick="splitSave()">${gs.length<2?'Choose at least 2 parcels':'Split into '+gs.length+' orders'}</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
 }
 async function splitSave(){
@@ -1012,7 +1060,7 @@ let DQ_MATS=[];
 const dqPackOf=r=>String(r.packing_material_id||((DQ_MATS.find(m=>m.material_key===r.packing)||{}).material_id)||'');
 function packSelect(r){
   const cur=String(DQ_PACK[r.order_id]??dqPackOf(r));
-  return `<select class="pk" onchange="dqPack(${r.order_id},this.value)" style="width:auto;min-width:90px"><option value=""></option>${DQ_MATS.filter(m=>m.is_active||String(m.material_id)===cur).map(m=>`<option value="${m.material_id}" ${String(m.material_id)===cur?'selected':''}>${esc(m.material_key)}</option>`).join('')}</select>`;
+  return `<select class="pk" data-new="packing" onchange="dqPack(${r.order_id},this.value)" style="width:auto;min-width:90px"><option value=""></option>${DQ_MATS.filter(m=>m.is_active||String(m.material_id)===cur).map(m=>`<option value="${m.material_id}" ${String(m.material_id)===cur?'selected':''}>${esc(m.material_key)}</option>`).join('')}${NO('packing')}</select>`;
 }
 function dqPack(id,v){
   const row=(window._dqData||[]).find(r=>r.order_id===id);
@@ -1191,6 +1239,17 @@ async function loadRecentScans(){
   const s=(await api('scans')).filter(r=>r.order_code).slice(0,5);
   h.innerHTML=s.length?`<p class="mut" style="margin:12px 0 4px">Recently updated in the database</p>`+table([{h:'Product ID',f:r=>esc(r.order_code)},{h:'Tracking ID',f:r=>esc(r.tracking_barcode)},{h:'When',f:r=>fmt(r.scanned_at)}],s):'';
 }
+function batchForm(cb){
+  formShow('batch',cb,`<h2>New batch</h2><div class="row"><div><label>Batch name *</label><input id="nb_n" placeholder="e.g. 25"></div></div>
+  <div class="bar"><button class="b g" onclick="saveBatchChild()">Save</button><button class="b o" onclick="formCancel('batch')">Cancel</button></div>`);
+}
+async function saveBatchChild(){await act(async()=>{const r=await api('batches','POST',{name:val('nb_n')});formEnd('batch',{batch_id:r.batch_id},'Batch created')})}
+function categoryForm(cb){
+  formShow('category',cb,`<h2>New category</h2><div class="row"><div><label>Name *</label><input id="nc_n"></div>
+  <div><label>Used for</label><select id="nc_k"><option value="expense">Expense</option><option value="income">Income</option><option value="both">Both</option></select></div></div>
+  <div class="bar"><button class="b g" onclick="saveCategoryChild()">Save</button><button class="b o" onclick="formCancel('category')">Cancel</button></div>`);
+}
+async function saveCategoryChild(){await act(async()=>{const r=await api('categories','POST',{name:val('nc_n'),kind:val('nc_k')});formEnd('category',{category_id:r.category_id},'Category added')})}
 async function newBatch(){await act(async()=>{await api('batches','POST',{name:val('bn'),activate:true});toast('Batch created');route()})}
 async function activateBatch(id){await act(async()=>{await api(`batches/${id}/activate`,'POST',{});route()})}
 
@@ -1249,7 +1308,7 @@ async function markDone(id){await act(async()=>{await api('transactions/'+id,'PA
 function txnForm(){
   modal(`<h2>New entry</h2><div class="row"><div><label>Type</label><select id="x_d"><option value="out">Expense (money out)</option><option value="in">Income (money in)</option></select></div>
   <div><label>Amount *</label><input id="x_a" type="number" step="0.01"></div><div><label>Date</label><input id="x_t" type="date" value="${new Date().toISOString().slice(0,10)}"></div>
-  <div><label>Category</label><select id="x_c"><option value="">-</option>${window._cats.map(c=>`<option value="${c.category_id}">${esc(c.name)}</option>`).join('')}</select></div>
+  <div><label>Category</label><select id="x_c" data-new="category"><option value="">-</option>${window._cats.map(c=>`<option value="${c.category_id}">${esc(c.name)}</option>`).join('')}${NO('category')}</select></div>
   <div><label>Status</label><select id="x_s"><option>done</option><option>pending</option></select></div></div>
   <div class="row"><div><label>Description</label><input id="x_e"></div><div><label>Remark</label><input id="x_r"></div></div>
   <div class="bar"><button class="b g" onclick="saveTxn()">Save</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
