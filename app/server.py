@@ -784,8 +784,8 @@ def order_tracking(db, params, q, body):
     if not cur:
         scan(db, {}, {}, {"barcode": bc, "order_code": o["order_code"]})
         return {"ok": True, "barcode": bc}
-    if not re.fullmatch(r"[A-Z]{2}\d{9}IN", bc):
-        raise ApiError("tracking ID must look like EL123456789IN or CL123456789IN")
+    if not re.fullmatch(r"[A-Z0-9]{4,}", bc):
+        raise ApiError("tracking ID needs at least 4 letters or numbers")
     if one(db, "SELECT 1 AS x FROM shipment WHERE barcode=?", (bc,)) or one(db, "SELECT 1 AS x FROM packing_scan WHERE tracking_barcode=?", (bc,)):
         raise ApiError(f"tracking ID {bc} is already used")
     db.execute("UPDATE shipment SET barcode=? WHERE shipment_id=?", (bc, cur["shipment_id"]))
@@ -981,8 +981,8 @@ def services(db, params, q, body):
 def scan(db, params, q, body):
     need(body, "barcode")
     barcode = body["barcode"].strip().upper()
-    if not re.fullmatch(r"[A-Z]{2}\d{9}IN", barcode):
-        raise ApiError("barcode must look like EL123456789IN or CL123456789IN")
+    if not re.fullmatch(r"[A-Z0-9]{4,}", barcode):
+        raise ApiError("tracking ID needs at least 4 letters or numbers")
     order = None
     if body.get("order_code"):
         order = one(db, "SELECT * FROM sales_order WHERE order_code=? COLLATE NOCASE", (body["order_code"].strip(),))

@@ -1032,10 +1032,10 @@ function dqDiscard(){DQ_EDIT={};DQ_PACK={};loadDispatch()}
 async function dqSave(){
   const ids=[...new Set([...Object.keys(DQ_EDIT),...Object.keys(DQ_PACK)])].map(Number),bad=[];
   const seen=new Map();
-  ids.forEach(id=>{const v=DQ_EDIT[id]||'';if(v&&!/^[A-Z]{2}\d{9}IN$/.test(v))bad.push(id);else if(v){if(seen.has(v))bad.push(id,seen.get(v));seen.set(v,id)}});
+  ids.forEach(id=>{const v=DQ_EDIT[id]||'';if(v&&!/^[A-Z0-9]{4,}$/.test(v))bad.push(id);else if(v){if(seen.has(v))bad.push(id,seen.get(v));seen.set(v,id)}});
   if(bad.length){
     document.querySelectorAll('#dq input.trk').forEach(el=>{if(bad.includes(+el.getAttribute('oninput').match(/dqEdit\((\d+)/)[1]))el.style.outline='2px solid #b3261e'});
-    toast('Some tracking IDs are not valid (like EL123456789IN) or are repeated. They are outlined in red.',true);return;
+    toast('Some tracking IDs are too short (minimum 4 letters or numbers) or are repeated. They are outlined in red.',true);return;
   }
   const btn=document.getElementById('dq_save');if(btn){btn.disabled=true;btn.textContent='Saving…'}
   let ok=0;const fail=[];
@@ -1134,7 +1134,7 @@ function scanTracking(){
   const bc=val('s_b').trim().toUpperCase();if(!bc)return;
   if(!SCAN_ORDER){scanMsg('warn','⚠ No Product ID scanned for tracking ID <b>'+esc(bc)+'</b>. Nothing was saved. Scan the Product ID first.');scanReset();return}
   const pend=pendGet(),o=SCAN_ORDER;
-  if(!/^[A-Z]{2}\d{9}IN$/.test(bc)){scanMsg('warn','⚠ <b>'+esc(bc)+'</b> is not a valid tracking ID (like EL123456789IN). <b>'+esc(o.order_code)+'</b> was not saved.');scanReset();return}
+  if(!/^[A-Z0-9]{4,}$/.test(bc)){scanMsg('warn','⚠ <b>'+esc(bc)+'</b> is not a valid tracking ID (minimum 4 letters or numbers). <b>'+esc(o.order_code)+'</b> was not saved.');scanReset();return}
   if(pend.some(p=>p.barcode===bc)){scanMsg('warn','⚠ Tracking ID <b>'+esc(bc)+'</b> is already scanned for another order. <b>'+esc(o.order_code)+'</b> was not saved.');scanReset();return}
   pend.unshift({order_code:o.order_code,customer:o.customer,barcode:bc,at:new Date().toISOString()});pendSet(pend);
   scanMsg('ok','✔ Scanned: <b>'+esc(o.order_code)+'</b> ↔ <b>'+esc(bc)+'</b> — press <b>Update</b> to save to the database');
