@@ -562,6 +562,12 @@ def order_edit(db, params, q, body):
             raise ApiError("date must look like 2026-12-21")
         ordered_at = d[:10] + (ordered_at[10:] if len(ordered_at) > 10 and len(d) == 10 else d[10:] or " 00:00:00")
     notes = body.get("notes", o["notes"])
+    pack = o["packing_material_id"]
+    if "packing_material_id" in body:
+        pack = body["packing_material_id"]
+        pack = int(to_num(pack, -1)) if pack not in (None, "") else None
+        if pack is not None and not one(db, "SELECT 1 AS x FROM packing_material WHERE material_id=?", (pack,)):
+            raise ApiError("packing material not found")
     # --- items
     new_total = None
     if "items" in body:
@@ -599,8 +605,8 @@ def order_edit(db, params, q, body):
     status = o["status"]
     if status == "label_printed" and label_changed:
         status = "in_dispatch"             # what is printed on the label changed, so it has to be printed again
-    db.execute("""UPDATE sales_order SET customer_id=?, address_id=?, payment_method=?, service_id=?, batch_id=?, ordered_at=?, notes=?, status=? WHERE order_id=?""",
-               (cid, aid, pay, svc, batch, ordered_at, notes, status, oid))
+    db.execute("""UPDATE sales_order SET customer_id=?, address_id=?, payment_method=?, service_id=?, batch_id=?, ordered_at=?, notes=?, status=?, packing_material_id=? WHERE order_id=?""",
+               (cid, aid, pay, svc, batch, ordered_at, notes, status, pack, oid))
     ships = rows(db, "SELECT shipment_id FROM shipment WHERE order_id=?", (oid,))
     if len(ships) == 1:
         total = new_total if new_total is not None else one(db, "SELECT SUM(amount) AS a FROM sales_order_line WHERE order_id=?", (oid,))["a"]

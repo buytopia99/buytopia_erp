@@ -42,7 +42,7 @@ label{display:block;font-size:12px;color:var(--mut);margin-bottom:3px}
 .row{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin-bottom:12px}
 .bar{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}.bar input,.bar select{width:auto;min-width:160px}
 .tag{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:600;background:#e8ecf5;color:var(--navy)}
-.tag.in_dispatch{background:#ece1f7;color:#5a2d91}.tag.label_printed{background:#d6eef2;color:#0e5b6b}.tag.new{background:#fdf1d3;color:#8a6410}.scan2{display:grid;grid-template-columns:1fr 1fr;gap:14px}.scan2 input{font-size:18px;padding:12px}.scanmsg{margin-top:10px;min-height:44px}.scanmsg>div{padding:10px 14px;border-radius:8px;font-size:15px}.scanmsg .ok{background:#d9f1e6;color:#1f6b48}.scanmsg .warn{background:#fbe0dc;color:#9b2a1c;font-weight:600}.scanmsg .info{background:#e6eefb;color:#1E3A6E}@media(max-width:700px){.scan2{grid-template-columns:1fr}}.selbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#fff7e0;border:1px solid #C9A95C;padding:8px 12px;border-radius:8px;margin:8px 0}.tag.packed,.tag.dispatched{background:#dde8fb;color:#1E3A6E}
+.tag.in_dispatch{background:#ece1f7;color:#5a2d91}.tag.label_printed{background:#d6eef2;color:#0e5b6b}.tag.new{background:#fdf1d3;color:#8a6410}input.trk::placeholder,#s_b::placeholder{color:#c3c8d2;opacity:1}.scan2{display:grid;grid-template-columns:1fr 1fr;gap:14px}.scan2 input{font-size:18px;padding:12px}.scanmsg{margin-top:10px;min-height:44px}.scanmsg>div{padding:10px 14px;border-radius:8px;font-size:15px}.scanmsg .ok{background:#d9f1e6;color:#1f6b48}.scanmsg .warn{background:#fbe0dc;color:#9b2a1c;font-weight:600}.scanmsg .info{background:#e6eefb;color:#1E3A6E}@media(max-width:700px){.scan2{grid-template-columns:1fr}}.selbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#fff7e0;border:1px solid #C9A95C;padding:8px 12px;border-radius:8px;margin:8px 0}.tag.packed,.tag.dispatched{background:#dde8fb;color:#1E3A6E}
 .tag.delivered,.tag.done,.tag.closed,.tag.Delivered{background:#d9f1e6;color:var(--ok)}
 .tag.returned,.tag.cancelled,.tag.pending,.tag.NotDelivered{background:#fbe0dc;color:var(--bad)}
 .mut{color:var(--mut)}.pos{color:var(--ok)}.neg{color:var(--bad)}
@@ -894,7 +894,7 @@ VIEWS.dispatch=async v=>{
   await loadRef();
   v.innerHTML=head('Packing & dispatch')+`<div class="card scan"><h2>Scan parcel</h2>
   <div class="scan2"><div><label>1 · Product ID <span class="mut">(barcode on the bill)</span></label><input id="s_o" placeholder="loading list…" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();scanProduct()}"></div>
-  <div><label>2 · Tracking ID <span class="mut">(post office sticker)</span></label><input id="s_b" placeholder="then scan here" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();scanTracking()}"></div></div>
+  <div><label>2 · Tracking ID <span class="mut">(post office sticker)</span></label><input id="s_b" placeholder="Tracking ID" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();scanTracking()}"></div></div>
   <div id="s_msg" class="scanmsg"></div><div id="scan_pending"></div><div id="scan_recent"></div></div>
   <div class="card" style="margin-top:14px"><h2>Dispatch queue</h2>
   <p class="mut">Orders you add from Sales appear here. Select orders to print their 4×6 labels, or print everything shown. After printing, you confirm and they move to “label printed”.</p>`+
@@ -908,9 +908,10 @@ VIEWS.dispatch=async v=>{
 };
 async function loadDispatch(){
   const f=fvals('dq'),q=fqs('dq');
+  DQ_MATS=await api('packing-materials');
   const data=await api('orders?limit=2000&'+(f.status?'':'statuses=in_dispatch,label_printed&')+q);
   const have=new Set(data.map(r=>r.order_id));[...SEL.dq].forEach(i=>have.has(i)||SEL.dq.delete(i));
-  Object.keys(DQ_EDIT).forEach(k=>have.has(+k)||delete DQ_EDIT[k]);
+  Object.keys(DQ_EDIT).forEach(k=>have.has(+k)||delete DQ_EDIT[k]);Object.keys(DQ_PACK).forEach(k=>have.has(+k)||delete DQ_PACK[k]);
   const np=data.filter(r=>r.status==='in_dispatch').length;
   fsum('dq',`${data.length} orders · ${np} waiting for label · ${data.length-np} label printed · ${data.reduce((a,r)=>a+(r.qty||0),0)} items · ${inr(data.reduce((a,r)=>a+(r.amount||0),0))}`);
   window._dqData=data;
@@ -920,8 +921,8 @@ async function loadDispatch(){
    {h:'Customer',f:r=>esc(r.customer)+'<br><span class="mut">'+esc(r.mobile)+'</span>',s:r=>r.customer},
    {h:'Items',f:r=>esc(r.items)},{h:'Qty',n:1,f:r=>r.qty||0,s:r=>r.qty||0},
    {h:'Amount',n:1,f:r=>inr(r.amount),s:r=>r.amount},{h:'Pay',f:r=>esc(r.payment_method),s:r=>r.payment_method},
-   {h:'Packing',f:r=>r.packing?esc(r.packing):'',s:r=>r.packing||'',x:r=>r.packing||''},
-   {h:'Tracking ID',f:r=>`<input class="trk" value="${esc(DQ_EDIT[r.order_id]??r.barcode??'')}" placeholder="EL123456789IN" autocomplete="off" oninput="dqEdit(${r.order_id},this)" style="width:150px;font-family:monospace">`,s:r=>DQ_EDIT[r.order_id]??r.barcode??'',x:r=>r.barcode||''},
+   {h:'Packing',f:r=>packSelect(r),s:r=>r.packing||'',x:r=>r.packing||''},
+   {h:'Tracking ID',f:r=>`<input class="trk" value="${esc(DQ_EDIT[r.order_id]??r.barcode??'')}" placeholder="Tracking ID" autocomplete="off" oninput="dqEdit(${r.order_id},this)" style="width:150px;font-family:monospace">`,s:r=>DQ_EDIT[r.order_id]??r.barcode??'',x:r=>r.barcode||''},
    {h:'Status',f:r=>tag(r.status),s:r=>r.status},
    {h:'',f:r=>(r.qty||0)>1&&!/-(?:[A-Z]|\d{1,2})$/.test(r.order_code)?`<button class="b o s" onclick="splitForm(${r.order_id})">Split</button>`:''}],data,null,'dispatch_queue',{set:SEL.dq,key:r=>r.order_id,after:dispatchBar});
   dispatchBar();
@@ -978,6 +979,18 @@ async function splitSave(){
     if(document.getElementById('dq')){loadDispatch();if(typeof loadScanCache==='function')loadScanCache()}else route();
   });
 }
+let DQ_PACK={};   // order_id -> packing material id chosen in the queue table, not saved yet
+let DQ_MATS=[];
+const dqPackOf=r=>String(r.packing_material_id||((DQ_MATS.find(m=>m.material_key===r.packing)||{}).material_id)||'');
+function packSelect(r){
+  const cur=String(DQ_PACK[r.order_id]??dqPackOf(r));
+  return `<select class="pk" onchange="dqPack(${r.order_id},this.value)" style="width:auto;min-width:90px"><option value=""></option>${DQ_MATS.filter(m=>m.is_active||String(m.material_id)===cur).map(m=>`<option value="${m.material_id}" ${String(m.material_id)===cur?'selected':''}>${esc(m.material_key)}</option>`).join('')}</select>`;
+}
+function dqPack(id,v){
+  const row=(window._dqData||[]).find(r=>r.order_id===id);
+  if(String(v)===dqPackOf(row||{}))delete DQ_PACK[id];else DQ_PACK[id]=v;
+  dqSaveState();
+}
 let DQ_EDIT={};   // order_id -> tracking ID typed in the queue table, not saved yet
 function dqEdit(id,el){
   el.value=el.value.toUpperCase().replace(/\s+/g,'');
@@ -986,15 +999,15 @@ function dqEdit(id,el){
   el.style.outline='';dqSaveState();
 }
 function dqSaveState(){
-  const n=Object.keys(DQ_EDIT).length,b=document.getElementById('dq_save'),d=document.getElementById('dq_discard');
-  if(b){b.disabled=!n;b.textContent=n?`Save tracking IDs (${n})`:'Save tracking IDs'}
+  const n=new Set([...Object.keys(DQ_EDIT),...Object.keys(DQ_PACK)]).size,b=document.getElementById('dq_save'),d=document.getElementById('dq_discard');
+  if(b){b.disabled=!n;b.textContent=n?`Save (${n})`:'Save'}
   if(d)d.style.display=n?'':'none';
 }
-function dqDiscard(){DQ_EDIT={};loadDispatch()}
+function dqDiscard(){DQ_EDIT={};DQ_PACK={};loadDispatch()}
 async function dqSave(){
-  const ids=Object.keys(DQ_EDIT).map(Number),bad=[];
+  const ids=[...new Set([...Object.keys(DQ_EDIT),...Object.keys(DQ_PACK)])].map(Number),bad=[];
   const seen=new Map();
-  ids.forEach(id=>{const v=DQ_EDIT[id];if(v&&!/^[A-Z]{2}\d{9}IN$/.test(v))bad.push(id);else if(v){if(seen.has(v))bad.push(id,seen.get(v));seen.set(v,id)}});
+  ids.forEach(id=>{const v=DQ_EDIT[id]||'';if(v&&!/^[A-Z]{2}\d{9}IN$/.test(v))bad.push(id);else if(v){if(seen.has(v))bad.push(id,seen.get(v));seen.set(v,id)}});
   if(bad.length){
     document.querySelectorAll('#dq input.trk').forEach(el=>{if(bad.includes(+el.getAttribute('oninput').match(/dqEdit\((\d+)/)[1]))el.style.outline='2px solid #b3261e'});
     toast('Some tracking IDs are not valid (like EL123456789IN) or are repeated. They are outlined in red.',true);return;
@@ -1002,10 +1015,13 @@ async function dqSave(){
   const btn=document.getElementById('dq_save');if(btn){btn.disabled=true;btn.textContent='Saving…'}
   let ok=0;const fail=[];
   for(const id of ids){
-    try{await api('orders/'+id+'/tracking','POST',{barcode:DQ_EDIT[id]});delete DQ_EDIT[id];ok++}
+    try{
+      if(id in DQ_PACK){await api('orders/'+id+'/edit','POST',{packing_material_id:DQ_PACK[id]});delete DQ_PACK[id]}
+      if(id in DQ_EDIT){await api('orders/'+id+'/tracking','POST',{barcode:DQ_EDIT[id]});delete DQ_EDIT[id]}
+      ok++}
     catch(e){const r=(window._dqData||[]).find(x=>x.order_id===id);fail.push((r?r.order_code:id)+': '+e.message)}
   }
-  toast((ok?ok+' tracking ID(s) saved. ':'')+(fail.length?'Not saved: '+fail.join(' · '):''),!!fail.length);
+  toast((ok?ok+' order(s) saved. ':'')+(fail.length?'Not saved: '+fail.join(' · '):''),!!fail.length);
   await loadDispatch();if(typeof loadScanCache==='function')loadScanCache();
 }
 const SPLIT_RE=/-(?:[A-Z]|\d{1,2})$/;
@@ -1027,7 +1043,7 @@ function dispatchBar(){
   const h=document.getElementById('dq_bar');if(!h)return;
   const n=SEL.dq.size,all=(window._dqData||[]).length,mwhy=n?mergeCheck():'';
   h.innerHTML=`<div class="selbar">${n?`<b>${n} selected</b><button class="b s" onclick="printQueue([...SEL.dq])">Print labels (selected)</button><button class="b o s" ${mwhy?'disabled':''} title="${esc(mwhy||'Put the selected split parts back into one order')}" onclick="mergeSelected()">Merge</button><button class="b o s" onclick="removeFromDispatch()">Remove from dispatch</button><button class="b o s" onclick="SEL.dq.clear();loadDispatch()">Clear selection</button>`:'<span class="mut">Tick orders to print selected, or</span>'}
-   <span style="margin-left:auto"></span><button class="b o s" id="dq_discard" style="display:none" onclick="dqDiscard()">Discard edits</button><button class="b s" id="dq_save" disabled onclick="dqSave()">Save tracking IDs</button><button class="b g s" ${all?'':'disabled'} onclick="printQueue((window._dqData||[]).map(r=>r.order_id))">Print all labels (${all})</button></div>`;
+   <span style="margin-left:auto"></span><button class="b o s" id="dq_discard" style="display:none" onclick="dqDiscard()">Discard edits</button><button class="b s" id="dq_save" disabled onclick="dqSave()">Save</button><button class="b g s" ${all?'':'disabled'} onclick="printQueue((window._dqData||[]).map(r=>r.order_id))">Print all labels (${all})</button></div>`;
   dqSaveState();
 }
 async function removeFromDispatch(){

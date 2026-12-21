@@ -390,6 +390,14 @@ check("bad tracking format refused", call("POST", f"orders/{eid}/tracking", {"ba
 check("clear tracking reopens the order", call("POST", f"orders/{tid}/tracking", {"barcode": ""})[0] == 200 and call("GET", f"orders/{tid}")[1]["shipments"] == [] and call("GET", f"orders/{tid}")[1]["status"] == "in_dispatch")
 check("cleared barcode can be reused", call("POST", f"orders/{eid}/tracking", {"barcode": "EL910000002IN"})[0] == 200)
 
+# ---------- packing set from the dispatch table ----------
+s, pmd = call("POST", "packing-materials", {"material_key": "BOX-D", "kind": "box", "length_cm": 7, "width_cm": 7, "height_cm": 7})
+s, dpo = call("POST", "orders", {"customer_name": "Pack D", "mobile": "9111111105", "payment_method": "COD", "items": [{"product_id": 8, "qty": 2}]})
+check("quantity above 1 has no packing at first", call("GET", f"orders/{dpo['order_id']}")[1]["packing"] is None)
+check("set packing on an order", call("POST", f"orders/{dpo['order_id']}/edit", {"packing_material_id": pmd["material_id"]})[0] == 200 and call("GET", f"orders/{dpo['order_id']}")[1]["packing"] == "BOX-D")
+check("unknown packing refused", call("POST", f"orders/{dpo['order_id']}/edit", {"packing_material_id": 999999})[0] == 400)
+check("clear packing", call("POST", f"orders/{dpo['order_id']}/edit", {"packing_material_id": ""})[0] == 200 and call("GET", f"orders/{dpo['order_id']}")[1]["packing"] is None)
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")
