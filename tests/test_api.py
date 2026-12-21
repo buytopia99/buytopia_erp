@@ -319,6 +319,38 @@ pks = {x["order_code"]: x["packing"] for x in (call("GET", f"orders?q={r['order_
 check("packing chosen for a 2-unit parcel is stored and shown", s == 200 and pks[spo["order_code"] + "-A"] == "BOX-SPL", str(pks))
 check("parcel with no choice has no packing here", pks[spo["order_code"] + "-B"] is None, str(pks))
 
+# ---------- merge split parts back ----------
+def merge_stock(pid): return next(p["stock"] for p in call("GET", "products")[1] if p["product_id"] == pid)
+s, mo = call("POST", "orders", {"customer_name": "Merge T", "mobile": "9888888891", "payment_method": "COD",
+                                "items": [{"product_id": 5, "qty": 2, "amount": "100"}, {"product_id": 6, "qty": 1, "amount": "50"}]})
+mst5, mst6 = merge_stock(5), merge_stock(6)
+ml = call("GET", f"orders/{mo['order_id']}")[1]["lines"]
+call("POST", "orders/bulk-status", {"order_ids": [mo["order_id"]], "status": "in_dispatch"})
+s, ms = call("POST", f"orders/{mo['order_id']}/split", {"suffix": "letters", "groups": [[{"line_id": ml[0]["line_id"], "qty": 1}], [{"line_id": ml[0]["line_id"], "qty": 1}], [{"line_id": ml[1]["line_id"], "qty": 1}]]})
+ida, idb, idc = (x["order_id"] for x in ms["orders"])
+check("merge needs 2 parts", call("POST", "orders/merge", {"order_ids": [ida]})[0] == 400)
+check("merge a plain order refused", call("POST", "orders/merge", {"order_ids": [ida, so2["order_id"]]})[0] == 400)
+s, m1 = call("POST", "orders/merge", {"order_ids": [idb, ida]})
+check("merging A+B keeps -A (C still exists)", s == 200 and m1["order_code"] == mo["order_code"] + "-A" and m1["status"] == "in_dispatch", str(m1))
+am = call("GET", f"orders/{ida}")[1]
+check("merged lines add up", len(am["lines"]) == 1 and am["lines"][0]["qty"] == 2 and am["lines"][0]["amount"] == 100, str(am["lines"]))
+check("part B is gone", call("GET", f"orders/{idb}")[0] == 404)
+check("stock unchanged after merge", merge_stock(5) == mst5 and merge_stock(6) == mst6)
+call("POST", "scan", {"barcode": "EL700000077IN", "order_code": mo["order_code"] + "-A"})
+check("part with tracking ID cannot be merged", call("POST", "orders/merge", {"order_ids": [ida, idc]})[0] == 400)
+s, ms2 = call("POST", "orders", {"customer_name": "Merge U", "mobile": "9888888892", "payment_method": "COD", "items": [{"product_id": 5, "qty": 1}, {"product_id": 6, "qty": 1}]})
+ml2 = call("GET", f"orders/{ms2['order_id']}")[1]["lines"]
+s, sp2 = call("POST", f"orders/{ms2['order_id']}/split", {"groups": [[{"line_id": ml2[0]["line_id"], "qty": 1}], [{"line_id": ml2[1]["line_id"], "qty": 1}]]})
+s, m2 = call("POST", "orders/merge", {"order_ids": [x["order_id"] for x in sp2["orders"]]})
+check("merging every part restores the original order ID", s == 200 and m2["order_code"] == ms2["order_code"] and m2["status"] == "new", str(m2))
+check("restored order has both products", len(call("GET", f"orders/{ms2['order_id']}")[1]["lines"]) == 2)
+s, a1 = call("POST", "orders", {"customer_name": "Merge V", "mobile": "9888888893", "payment_method": "COD", "items": [{"product_id": 8, "qty": 2}]})
+s, a2 = call("POST", "orders", {"customer_name": "Merge W", "mobile": "9888888894", "payment_method": "COD", "items": [{"product_id": 8, "qty": 2}]})
+la1, la2 = (call("GET", f"orders/{x['order_id']}")[1]["lines"][0]["line_id"] for x in (a1, a2))
+pa = call("POST", f"orders/{a1['order_id']}/split", {"groups": [[{"line_id": la1, "qty": 1}], [{"line_id": la1, "qty": 1}]]})[1]["orders"]
+pb = call("POST", f"orders/{a2['order_id']}/split", {"groups": [[{"line_id": la2, "qty": 1}], [{"line_id": la2, "qty": 1}]]})[1]["orders"]
+check("parts of different orders refused", call("POST", "orders/merge", {"order_ids": [pa[0]["order_id"], pb[1]["order_id"]]})[0] == 400)
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")

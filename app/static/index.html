@@ -939,10 +939,25 @@ async function splitSave(){
     if(document.getElementById('dq')){loadDispatch();if(typeof loadScanCache==='function')loadScanCache()}else route();
   });
 }
+const SPLIT_RE=/-(?:[A-Z]|\d{1,2})$/;
+function mergeCheck(){ // returns '' when the selected rows can be merged, else the reason
+  const rows=(window._dqData||[]).filter(r=>SEL.dq.has(r.order_id));
+  if(rows.length<2)return 'Select 2 or more split parts of the same order';
+  if(rows.some(r=>!SPLIT_RE.test(r.order_code)))return 'Only split parts (ORD-…-A, -B) can be merged';
+  if(new Set(rows.map(r=>r.order_code.replace(SPLIT_RE,''))).size>1)return 'The selected parts come from different orders';
+  if(rows.some(r=>r.barcode))return 'A selected part already has a tracking ID';
+  return '';
+}
+async function mergeSelected(){
+  const why=mergeCheck();if(why){toast(why,true);return}
+  const rows=(window._dqData||[]).filter(r=>SEL.dq.has(r.order_id));
+  if(!confirm('Merge '+rows.map(r=>r.order_code).join(', ')+' back into one order?\n\nIts label must be printed again.'))return;
+  await act(async()=>{const r=await api('orders/merge','POST',{order_ids:rows.map(x=>x.order_id)});SEL.dq.clear();toast('Merged into '+r.order_code);loadDispatch();if(typeof loadScanCache==='function')loadScanCache()});
+}
 function dispatchBar(){
   const h=document.getElementById('dq_bar');if(!h)return;
-  const n=SEL.dq.size,all=(window._dqData||[]).length;
-  h.innerHTML=`<div class="selbar">${n?`<b>${n} selected</b><button class="b s" onclick="printQueue([...SEL.dq])">Print labels (selected)</button><button class="b o s" onclick="removeFromDispatch()">Remove from dispatch</button><button class="b o s" onclick="SEL.dq.clear();loadDispatch()">Clear selection</button>`:'<span class="mut">Tick orders to print selected, or</span>'}
+  const n=SEL.dq.size,all=(window._dqData||[]).length,mwhy=n?mergeCheck():'';
+  h.innerHTML=`<div class="selbar">${n?`<b>${n} selected</b><button class="b s" onclick="printQueue([...SEL.dq])">Print labels (selected)</button><button class="b o s" ${mwhy?'disabled':''} title="${esc(mwhy||'Put the selected split parts back into one order')}" onclick="mergeSelected()">Merge</button><button class="b o s" onclick="removeFromDispatch()">Remove from dispatch</button><button class="b o s" onclick="SEL.dq.clear();loadDispatch()">Clear selection</button>`:'<span class="mut">Tick orders to print selected, or</span>'}
    <span style="margin-left:auto"></span><button class="b g s" ${all?'':'disabled'} onclick="printQueue((window._dqData||[]).map(r=>r.order_id))">Print all labels (${all})</button></div>`;
 }
 async function removeFromDispatch(){

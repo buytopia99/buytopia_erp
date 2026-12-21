@@ -594,6 +594,60 @@ def order_split(db, params, q, body):
     return {"orders": result, "status": new_status}
 
 
+@route("POST", "/api/orders/merge")
+def order_merge(db, params, q, body):
+    """Put split parts (ORD-000014-A, -B ...) of one order back together. Only parts with no tracking ID.
+    The lowest part keeps its order ID; when no other part of the original order is left, it gets the original order ID back."""
+    ids = sorted({int(to_num(x, -1)) for x in (body.get("order_ids") or [])})
+    if len(ids) < 2:
+        raise ApiError("select at least 2 parts to merge")
+    parts = [one(db, "SELECT * FROM sales_order WHERE order_id=?", (i,)) for i in ids]
+    if any(x is None for x in parts):
+        raise ApiError("order not found", 404)
+    bases = set()
+    for x in parts:
+        if not SPLIT_CODE_RE.search(x["order_code"]):
+            raise ApiError(f"{x['order_code']} is not a split part")
+        bases.add(SPLIT_CODE_RE.sub("", x["order_code"]))
+        if x["status"] not in ("new", "in_dispatch", "label_printed"):
+            raise ApiError(f"{x['order_code']} is {x['status'].replace('_', ' ')} and cannot be merged")
+        if one(db, "SELECT 1 AS x FROM shipment WHERE order_id=?", (x["order_id"],)):
+            raise ApiError(f"{x['order_code']} already has a tracking ID, so it cannot be merged")
+        if one(db, "SELECT 1 AS x FROM return_order WHERE order_id=?", (x["order_id"],)):
+            raise ApiError(f"{x['order_code']} has a return, so it cannot be merged")
+    if len(bases) != 1:
+        raise ApiError("the selected parts come from different orders")
+    base = bases.pop()
+    if len({(x["customer_id"], x["address_id"], x["payment_method"]) for x in parts}) != 1:
+        raise ApiError("the selected parts have different customer, address or payment, so they cannot be merged")
+    parts.sort(key=lambda x: x["order_code"])
+    target, others = parts[0], parts[1:]
+    for x in parts:
+        db.execute("DELETE FROM stock_movement WHERE ref_table='sales_order' AND ref_id=? AND movement_type='sale'", (x["order_id"],))
+    for x in others:
+        for l in rows(db, "SELECT * FROM sales_order_line WHERE order_id=? ORDER BY line_id", (x["order_id"],)):
+            same = one(db, "SELECT * FROM sales_order_line WHERE order_id=? AND product_id=? ORDER BY line_id", (target["order_id"], l["product_id"]))
+            if same:
+                db.execute("UPDATE sales_order_line SET qty=qty+?, amount=ROUND(amount+?,2), cost=ROUND(cost+?,2) WHERE line_id=?",
+                           (l["qty"], l["amount"], l["cost"], same["line_id"]))
+                db.execute("DELETE FROM sales_order_line WHERE line_id=?", (l["line_id"],))
+            else:
+                db.execute("UPDATE sales_order_line SET order_id=? WHERE line_id=?", (target["order_id"], l["line_id"]))
+        db.execute("DELETE FROM sales_order WHERE order_id=?", (x["order_id"],))
+    siblings = one(db, "SELECT 1 AS x FROM sales_order WHERE order_id<>? AND order_code LIKE ? ESCAPE '\\'",
+                   (target["order_id"], base.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "-%"))
+    code = target["order_code"] if siblings else base
+    if code != target["order_code"] and one(db, "SELECT 1 AS x FROM sales_order WHERE order_code=?", (code,)):
+        code = target["order_code"]
+    status = "new" if all(x["status"] == "new" for x in parts) else "in_dispatch"   # the items on the label changed, so it must be reprinted
+    db.execute("UPDATE sales_order SET order_code=?, status=? WHERE order_id=?", (code, status, target["order_id"]))
+    moved_on = (target["ordered_at"] or today())[:10]
+    for l in rows(db, "SELECT * FROM sales_order_line WHERE order_id=?", (target["order_id"],)):
+        db.execute("INSERT INTO stock_movement (product_id, moved_on, qty_change, movement_type, ref_table, ref_id) VALUES (?,?,?,?,?,?)",
+                   (l["product_id"], moved_on, -l["qty"], "sale", "sales_order", target["order_id"]))
+    return {"order_id": target["order_id"], "order_code": code, "merged": len(parts), "status": status}
+
+
 @route("POST", "/api/orders/bulk-delete")
 def orders_bulk_delete(db, params, q, body):
     """Delete several orders at once. The caller must type DELETE <count>. All or nothing."""
