@@ -1208,6 +1208,7 @@ function scanProduct(){
   if(!SCAN_CACHE_READY){scanMsg('warn','⚠ The dispatch list is still loading. Scan again in a moment.');scanReset();return}
   if(pendGet().some(p=>p.order_code.toUpperCase()===code)){scanMsg('warn','⚠ <b>'+esc(code)+'</b> is already scanned and waiting in the list below. Delete it there first if you need to scan it again.');scanReset();return}
   const o=SCAN_CACHE.get(code);
+  if(!o&&/^[A-Z]{2}\d{9}[A-Z]{2}$/.test(code)){scanMsg('warn','⚠ <b>'+esc(code)+'</b> looks like a tracking ID, but a Product ID was expected. The Product ID scanned before it was not accepted, so nothing is waiting for this tracking ID. Scan the Product ID first.');scanReset();return}
   if(!o){scanMsg('warn','⚠ Product ID <b>'+esc(code)+'</b> is not in the dispatch list. Nothing was saved. Add the order to dispatch first, or check the bill.');scanReset();return}
   SCAN_ORDER=o;
   scanMsg('info','<b>'+esc(o.order_code)+'</b> · '+esc(o.customer)+' · '+esc(o.items||'')+' · '+esc(o.payment_method)+' — now scan the tracking ID');
