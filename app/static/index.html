@@ -9,7 +9,9 @@
 <link rel="apple-touch-icon" href="/favicon.png">
 <style>
 @keyframes spin{to{transform:rotate(360deg)}}
-.ptab{table-layout:fixed;width:100%;min-width:1250px}.ptab input,.ptab select{width:100%;min-width:0;box-sizing:border-box}.ptab td{vertical-align:top;overflow-wrap:anywhere}.ptab input[type=checkbox]{width:auto}
+.pcards{display:flex;flex-direction:column;gap:12px}.pcard{border:1px solid var(--line,#dfe4ee);border-radius:10px;padding:12px 14px}.pnum{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:8px}
+.pgrid{display:grid;grid-template-columns:repeat(8,1fr);gap:10px 12px}.pgrid .f2{grid-column:span 2}.pgrid label{display:block;font-size:11px;color:#6b7893;margin-bottom:3px}.pgrid input,.pgrid select{width:100%;box-sizing:border-box;min-width:0}
+@media(max-width:1100px){.pgrid{grid-template-columns:repeat(4,1fr)}}@media(max-width:620px){.pgrid{grid-template-columns:repeat(2,1fr)}}
 .reload{margin:8px 14px 0;padding:7px 10px;border:1px solid rgba(201,169,92,.6);background:transparent;color:#C9A95C;border-radius:6px;font-size:12px;cursor:pointer;width:calc(100% - 28px)}.reload:hover{background:rgba(201,169,92,.15)}.reload:disabled{opacity:.6;cursor:wait}
 @keyframes slide{from{background-position:-40% 0}to{background-position:140% 0}}
 #topbar{position:fixed;top:0;left:0;width:100%;height:3px;z-index:9999;opacity:0;transition:opacity .15s;pointer-events:none;background:linear-gradient(90deg,transparent,#C9A95C,#1E3A6E,transparent);background-size:40% 100%;background-repeat:no-repeat;animation:slide 1s linear infinite}
@@ -500,7 +502,7 @@ async function extractPaste(){
     const text=val('pt');if(!text.trim())throw new Error('Paste some text first');
     $('#pres').innerHTML='<p class="mut">Reading the messages…</p>';
     const r=await api('parse-orders','POST',{text});
-    PASTE=r.rows.map(x=>({...x,use:true,payment_method:x.payment_method||'COD',amountSet:x.amount!=null}));
+    PASTE=r.rows.map(x=>({...x,use:true,payment_method:x.payment_method||'COD',state:x.state||'KERALA',service_id:x.service_id||(SERVICES[0]&&SERVICES[0].service_id)||null,amountSet:x.amount!=null}));
     renderPaste(r.engine,r.note);
   });
 }
@@ -527,19 +529,23 @@ function renderPaste(engine,note){
   const price=r=>{const p=PRODUCTS.find(x=>x.product_id===r.product_id);return p&&r.qty?p.selling_price*r.qty:''};
   $('#pres').innerHTML=`<h2 style="margin-top:16px">${PASTE.length} customers found <span class="mut">(${engine==='gemini'?'read by Gemini':engine==='file'?'from your file':'read by basic parser'})</span></h2>
   ${note?`<p class="neg">${esc(note)}</p>`:''}
-  <div class="tw"><table class="ptab"><colgroup><col style="width:3%"><col style="width:10%"><col style="width:10%"><col style="width:14%"><col style="width:10%"><col style="width:10%"><col style="width:8%"><col style="width:7%"><col style="width:11%"><col style="width:4%"><col style="width:6%"><col style="width:7%"></colgroup><thead><tr><th></th><th>Name</th><th>Mobile</th><th>Address 1</th><th>Address 2</th><th>Address 3</th><th>PIN</th><th>Pay</th><th>Product</th><th>Qty</th><th>Amount ₹</th><th>Check</th></tr></thead><tbody>${PASTE.map((r,i)=>`<tr style="${pasteFlags(r).length?'background:#fff7e6':''}">
-   <td><input type="checkbox" ${r.use?'checked':''} onchange="PASTE[${i}].use=this.checked" style="width:auto"></td>
-   <td><input value="${esc(r.name)}" onchange="PASTE[${i}].name=this.value"></td>
-   <td><input value="${esc(r.mobile)}" onchange="PASTE[${i}].mobile=this.value"></td>
-   <td><input value="${esc(r.address)}" onchange="PASTE[${i}].address=this.value"></td>
-   <td><input value="${esc(r.address2||'')}" onchange="PASTE[${i}].address2=this.value"></td>
-   <td><input value="${esc(r.address3||'')}" onchange="PASTE[${i}].address3=this.value"></td>
-   <td><input value="${esc(r.pincode)}" onchange="PASTE[${i}].pincode=this.value"></td>
-   <td><select onchange="PASTE[${i}].payment_method=this.value"><option value="" ${!r.payment_method?'selected':''}></option><option ${r.payment_method==='COD'?'selected':''}>COD</option><option ${r.payment_method==='PREPAID'?'selected':''}>PREPAID</option></select></td>
-   <td><select data-new="product" onchange="pasteProduct(${i},this.value)"><option value=""></option>${pr.map(p=>`<option value="${p.product_id}" ${p.product_id===r.product_id?'selected':''}>${esc(p.name)}</option>`).join('')}${NO('product')}</select></td>
-   <td><input id="pqty${i}" type="number" min="1" value="${r.qty??''}" oninput="pasteQty(${i},this.value)"></td>
-   <td><input id="pam${i}" type="number" step="0.01" value="${r.amount??''}" placeholder="${price(r)}" oninput="pasteAmt(${i},this.value)"></td>
-   <td id="pck${i}" class="${pasteFlags(r).length?'neg':'pos'}">${pasteCheckHTML(r)}</td></tr>`).join('')}</tbody></table></div>
+  <div class="pcards">${PASTE.map((r,i)=>`<div class="pcard" style="${pasteFlags(r).length?'background:#fff7e6':''}">
+   <div class="pnum"><label style="display:flex;gap:8px;align-items:center;margin:0"><input type="checkbox" ${r.use?'checked':''} onchange="PASTE[${i}].use=this.checked" style="width:auto"> <b>#${i+1}</b></label><div id="pck${i}" class="${pasteFlags(r).length?'neg':'pos'}">${pasteCheckHTML(r)}</div></div>
+   <div class="pgrid">
+    <div class="f2"><label>Name</label><input value="${esc(r.name)}" onchange="PASTE[${i}].name=this.value"></div>
+    <div><label>Mobile</label><input value="${esc(r.mobile)}" onchange="PASTE[${i}].mobile=this.value"></div>
+    <div><label>Payment</label><select onchange="PASTE[${i}].payment_method=this.value"><option value="" ${!r.payment_method?'selected':''}></option><option ${r.payment_method==='COD'?'selected':''}>COD</option><option ${r.payment_method==='PREPAID'?'selected':''}>PREPAID</option></select></div>
+    <div><label>Parcel type</label><select onchange="PASTE[${i}].service_id=+this.value||null">${SERVICES.map(v=>`<option value="${v.service_id}" ${v.service_id===r.service_id?'selected':''}>${esc(v.name)}</option>`).join('')}</select></div>
+    <div class="f2"><label>Product</label><select data-new="product" onchange="pasteProduct(${i},this.value)"><option value=""></option>${pr.map(p=>`<option value="${p.product_id}" ${p.product_id===r.product_id?'selected':''}>${esc(p.name)}</option>`).join('')}${NO('product')}</select></div>
+    <div><label>Qty</label><input id="pqty${i}" type="number" min="1" value="${r.qty??''}" oninput="pasteQty(${i},this.value)"></div>
+    <div><label>Amount ₹</label><input id="pam${i}" type="number" step="0.01" value="${r.amount??''}" placeholder="${price(r)}" oninput="pasteAmt(${i},this.value)"></div>
+    <div class="f2"><label>Address 1</label><input value="${esc(r.address)}" onchange="PASTE[${i}].address=this.value"></div>
+    <div class="f2"><label>Address 2</label><input value="${esc(r.address2||'')}" onchange="PASTE[${i}].address2=this.value"></div>
+    <div class="f2"><label>Address 3</label><input value="${esc(r.address3||'')}" onchange="PASTE[${i}].address3=this.value"></div>
+    <div class="f2"><label>City / post office</label><input value="${esc(r.city||'')}" onchange="PASTE[${i}].city=this.value"></div>
+    <div><label>State</label><input value="${esc(r.state||'')}" onchange="PASTE[${i}].state=this.value"></div>
+    <div><label>PIN code</label><input value="${esc(r.pincode)}" onchange="PASTE[${i}].pincode=this.value"></div>
+   </div></div>`).join('')}</div>
   <p class="mut">Payment starts as COD. Product, qty and amount are only filled if they were in your text. When you choose a product yourself, qty becomes 1 and the amount becomes its selling price; changing the qty updates the amount. An amount that came from your text, or that you type, is kept. Untick rows you do not want.</p>
   <div class="bar"><button class="b g" onclick="savePaste()">Save orders</button></div>`;
 }

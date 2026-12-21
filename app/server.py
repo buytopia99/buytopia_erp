@@ -1585,7 +1585,7 @@ def address_lines(r):
 
 
 PARSE_SCHEMA = {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
-    "name": {"type": "STRING"}, "address1": {"type": "STRING"}, "address2": {"type": "STRING"}, "address3": {"type": "STRING"}, "pincode": {"type": "STRING"}, "mobile": {"type": "STRING"},
+    "name": {"type": "STRING"}, "address1": {"type": "STRING"}, "address2": {"type": "STRING"}, "address3": {"type": "STRING"}, "pincode": {"type": "STRING"}, "city": {"type": "STRING"}, "state": {"type": "STRING"}, "mobile": {"type": "STRING"},
     "payment_method": {"type": "STRING", "enum": ["COD", "PREPAID"], "nullable": True}, "amount": {"type": "NUMBER", "nullable": True},
     "product_id": {"type": "INTEGER", "nullable": True}, "qty": {"type": "INTEGER", "nullable": True}},
     "required": ["name", "mobile"]}}
@@ -1597,6 +1597,7 @@ def parse_with_gemini(text, products):
               "sender names and chat noise; a customer is usually separated by a blank line but may not be).\n"
               "Fields: name; the address split over three lines exactly as the customer wrote it: address1 (house name/number, street), address2 (area, landmark, town), "
               "address3 (post office, district, state); put everything except name, PIN, mobile and payment into these three, keep the written order, leave a line empty if there is nothing for it; "
+              "city (the post office / city / town name only if it is clearly written as such, else empty); state (only if the state name is written, else empty); "
               "pincode (6 digits, as text); mobile (10-digit Indian mobile, digits only, no +91 or 0); "
               "payment_method: COD only if the message says COD / cash on delivery; PREPAID only if it says prepaid / paid / gpay / already paid; otherwise null (do NOT assume); "
               "amount: the COD amount in rupees if stated, else null; "
