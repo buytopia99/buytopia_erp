@@ -1,0 +1,9 @@
+data
+tests
+docs
+prototype
+scripts
+apps-script
+.git
+__pycache__
+*.db

@@ -13,6 +13,9 @@ import re
 import sqlite3
 import sys
 import threading
+import time
+import base64
+import hmac
 from datetime import datetime, date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -1709,17 +1712,46 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def guard(self):
+        """Optional password (APP_PASSWORD) and, on serverless, loading the sheet. Returns False after answering."""
+        if APP_PASSWORD:
+            given = ""
+            auth = self.headers.get("Authorization") or ""
+            if auth.startswith("Basic "):
+                try:
+                    given = base64.b64decode(auth[6:]).decode("utf-8").partition(":")[2]
+                except Exception:
+                    given = ""
+            if not hmac.compare_digest(given.encode(), APP_PASSWORD.encode()):
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="BUYTOPIA ERP"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return False
+        if SERVERLESS or IDLE_RELOAD:
+            try:
+                ensure_ready()
+            except Exception as e:
+                sys.stderr.write("LOAD ERROR %r\n" % (e,))
+                self.send_json(503, {"error": "could not load the Google Sheet: " + str(e)})
+                return False
+        return True
+
     def do_GET(self):
-        self.handle_api("GET") if self.path.startswith("/api/") else self.serve_static()
+        if self.guard():
+            self.handle_api("GET") if self.path.startswith("/api/") else self.serve_static()
 
     def do_POST(self):
-        self.handle_api("POST")
+        if self.guard():
+            self.handle_api("POST")
 
     def do_PUT(self):
-        self.handle_api("PUT")
+        if self.guard():
+            self.handle_api("PUT")
 
     def do_PATCH(self):
-        self.handle_api("PATCH")
+        if self.guard():
+            self.handle_api("PATCH")
 
 
 @route("GET", "/api/sync-status")
@@ -1734,19 +1766,52 @@ def sync_retry(db, params, q, body):
     return {"ok": STORE.sync() if STORE is not None else True}
 
 
-def main():
-    global STORE
+SERVERLESS = bool(os.environ.get("VERCEL"))      # on Vercel the process is short-lived and loads the sheet on its first request
+APP_PASSWORD = os.environ.get("APP_PASSWORD") or ""
+IDLE_RELOAD = int(os.environ.get("ERP_IDLE_RELOAD", "300" if SERVERLESS else "0"))   # reload from the sheet after this many idle seconds (0 = never)
+_READY = threading.Lock()
+_LAST_USED = 0.0
+
+
+def init_store():
+    """Open the database: the Google Sheet when configured (data/config.json or GATEWAY_URL + GATEWAY_TOKEN env), else the local SQLite file."""
+    global STORE, _LAST_USED
+    cfg = {}
     if os.path.exists(CONFIG_PATH) and not os.environ.get("ERP_DB"):
         with open(CONFIG_PATH, encoding="utf-8") as fh:
             cfg = json.load(fh)
-        GEMINI["key"] = cfg.get("gemini_api_key") or GEMINI["key"]
-        GEMINI["model"] = cfg.get("gemini_model")
-        STORE = SheetStore(cfg["gateway_url"], cfg["token"], SCHEMA_PATH, os.path.join(ROOT, "data", "cache.db"))
-        print("Loading database from the Google Sheet ...")
-        STORE.load()
-        print("Loaded.")
+    url = os.environ.get("GATEWAY_URL") or cfg.get("gateway_url")
+    token = os.environ.get("GATEWAY_TOKEN") or cfg.get("token")
+    if url and token and not os.environ.get("ERP_DB"):
+        GEMINI["key"] = os.environ.get("GEMINI_API_KEY") or cfg.get("gemini_api_key") or GEMINI["key"]
+        GEMINI["model"] = os.environ.get("GEMINI_MODEL") or cfg.get("gemini_model")
+        cache = None if SERVERLESS else os.path.join(ROOT, "data", "cache.db")
+        store = SheetStore(url, token, SCHEMA_PATH, cache)
+        print("Loading database from the Google Sheet ...", file=sys.stderr)
+        store.load()
+        print("Loaded.", file=sys.stderr)
+        STORE = store
+        _LAST_USED = time.time()
     elif not os.path.exists(DB_PATH):
-        sys.exit(f"Database not found at {DB_PATH}. Create data/config.json for the Google Sheet, or run scripts/import_sheet.py")
+        raise RuntimeError(f"Database not found at {DB_PATH}. Create data/config.json for the Google Sheet, or run scripts/import_sheet.py")
+
+
+def ensure_ready():
+    """Serverless: load the sheet on the first request, and again after a long idle gap so another copy's changes are not missed."""
+    global _LAST_USED
+    with _READY:
+        if STORE is None and (SERVERLESS or not os.path.exists(DB_PATH)):
+            init_store()
+        elif STORE is not None and IDLE_RELOAD and time.time() - _LAST_USED > IDLE_RELOAD and not STORE.pending:
+            init_store()
+        _LAST_USED = time.time()
+
+
+def main():
+    try:
+        init_store()
+    except RuntimeError as e:
+        sys.exit(str(e))
     port = int(os.environ.get("PORT", "8000"))
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print(f"BUYTOPIA ERP running at http://127.0.0.1:{port}  (database: {'Google Sheet' if STORE else DB_PATH})")

@@ -38,3 +38,24 @@ Tracking (status import) · Finance (ledger) · Loans · Reports · Settings.
 ## Codes
 Imported records keep their old codes. New ones are sequential: `ORD-000001`, `PUR-000001`, `CUS-…`, `PRD-0009`, `LON-…`, `TXN-…`, `RET-…`.
 Stock on hand, profit, loan balances and account balances are always calculated, never typed.
+
+
+## Deploying on Vercel
+
+The app runs as one Vercel Python function (`api/index.py`, `vercel.json`). The database stays in the Google Sheet.
+
+Environment variables (Project Settings > Environment Variables, Production):
+
+| Name | Value |
+|---|---|
+| `GATEWAY_URL` | the Apps Script web-app URL (`gateway_url` in `data/config.json`) |
+| `GATEWAY_TOKEN` | the gateway token (`token` in `data/config.json`) |
+| `GEMINI_API_KEY` | the Gemini key (optional; Paste orders falls back to the basic parser) |
+| `APP_PASSWORD` | a password; the site asks for it (any user name) before showing anything |
+
+Notes:
+- The first request after the app has been idle loads the whole sheet (about 30-60 seconds).
+- Vercel can run more than one copy of the function. Each copy keeps its own in-memory data, so two people (or two tabs
+  on different copies) writing at once can overwrite each other's rows in the sheet. Use it one person at a time.
+- After 5 idle minutes (`ERP_IDLE_RELOAD`, seconds) a copy re-reads the sheet before serving, so it does not work from old data.
+- `data/` (with the secrets) is never uploaded (`.vercelignore`).
