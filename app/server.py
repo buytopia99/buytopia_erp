@@ -377,6 +377,8 @@ def orders(db, params, q, body):
         term = "%" + q["q"] + "%"
         where.append("(o.order_code LIKE ? OR c.name LIKE ? OR c.mobile LIKE ? OR EXISTS (SELECT 1 FROM shipment s WHERE s.order_id=o.order_id AND s.barcode LIKE ?))")
         args += [term, term, term, term]
+    if q.get("queue"):    # the Packing & dispatch list: waiting orders, plus dispatched ones until the user clears them
+        where.append("(o.status IN ('in_dispatch','label_printed') OR (o.status='dispatched' AND o.dispatch_list=1))")
     if q.get("statuses"):
         sts = [x for x in q["statuses"].split(",") if x]
         where.append("o.status IN (%s)" % ",".join("?" * len(sts)))
@@ -807,6 +809,18 @@ def orders_bulk_delete(db, params, q, body):
     return {"deleted": len(codes), "codes": codes[:20]}
 
 
+@route("POST", "/api/orders/dispatch-clear")
+def dispatch_clear(db, params, q, body):
+    """Take dispatched orders off the Packing & dispatch list (they stay dispatched)."""
+    ids = sorted({int(x) for x in (body.get("order_ids") or [])})
+    if body.get("all"):
+        ids = [r["order_id"] for r in rows(db, "SELECT order_id FROM sales_order WHERE status='dispatched' AND dispatch_list=1")]
+    n = 0
+    for oid in ids:
+        n += db.execute("UPDATE sales_order SET dispatch_list=0 WHERE order_id=? AND status='dispatched' AND dispatch_list=1", (oid,)).rowcount
+    return {"cleared": n}
+
+
 @route("POST", "/api/orders/bulk-status")
 def orders_bulk_status(db, params, q, body):
     """Move orders through the dispatch steps: new -> in_dispatch -> label_printed (or back to new)."""
@@ -1003,6 +1017,8 @@ def scan(db, params, q, body):
                     (one(db, "SELECT SUM(amount) AS a FROM sales_order_line WHERE order_id=?", (order["order_id"],))["a"]
                      if order and order["payment_method"] == "COD" else None), today()))
     if order:
+        if order["status"] in ("in_dispatch", "label_printed"):
+            db.execute("UPDATE sales_order SET dispatch_list=1 WHERE order_id=?", (order["order_id"],))   # stays in the dispatch list until cleared
         db.execute("UPDATE sales_order SET status='dispatched' WHERE order_id=? AND status IN ('new','in_dispatch','label_printed','packed')", (order["order_id"],))
     return {"ok": True, "barcode": barcode}
 

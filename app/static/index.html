@@ -922,7 +922,7 @@ VIEWS.dispatch=async v=>{
   <div><label>2 · Tracking ID <span class="mut">(post office sticker)</span></label><input id="s_b" placeholder="Tracking ID" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();scanTracking()}"></div></div>
   <div id="s_msg" class="scanmsg"></div><div id="scan_pending"></div><div id="scan_recent"></div></div>
   <div class="card" style="margin-top:14px"><h2>Dispatch queue</h2>
-  <p class="mut">Orders you add from Sales appear here. Select orders to print their 4×6 labels, or print everything shown. After printing, you confirm and they move to “label printed”.</p>`+
+  <p class="mut">Orders you add from Sales appear here. Select orders to print their 4×6 labels, or print everything shown. After printing, you confirm and they move to “label printed”. Once a tracking ID is saved the order stays here as “dispatched” until you clear it.</p>`+
   fbar('dq',[{k:'q',label:'Search',ph:'order, name, mobile',w:'220px'},{k:'from',label:'From',type:'date'},{k:'to',label:'To',type:'date'},
    {k:'status',label:'Status',type:'select',opts:[['','In dispatch + label printed'],['in_dispatch','In dispatch (not printed)'],['label_printed','Label printed']]},
    {k:'payment',label:'Payment',type:'select',opts:[['','All'],['COD','COD'],['PREPAID','Prepaid']]}],loadDispatch,true)+
@@ -934,7 +934,7 @@ VIEWS.dispatch=async v=>{
 async function loadDispatch(){
   const f=fvals('dq'),q=fqs('dq');
   DQ_MATS=await api('packing-materials');
-  const data=await api('orders?limit=2000&'+(f.status?'':'statuses=in_dispatch,label_printed&')+q);
+  const data=await api('orders?limit=2000&queue=1&'+q);
   const have=new Set(data.map(r=>r.order_id));[...SEL.dq].forEach(i=>have.has(i)||SEL.dq.delete(i));
   Object.keys(DQ_EDIT).forEach(k=>have.has(+k)||delete DQ_EDIT[k]);Object.keys(DQ_PACK).forEach(k=>have.has(+k)||delete DQ_PACK[k]);
   const np=data.filter(r=>r.status==='in_dispatch').length;
@@ -1067,9 +1067,14 @@ async function mergeSelected(){
 function dispatchBar(){
   const h=document.getElementById('dq_bar');if(!h)return;
   const n=SEL.dq.size,all=(window._dqData||[]).length,mwhy=n?mergeCheck():'';
-  h.innerHTML=`<div class="selbar">${n?`<b>${n} selected</b><button class="b s" onclick="printQueue([...SEL.dq])">Print labels (selected)</button><button class="b o s" ${mwhy?'disabled':''} title="${esc(mwhy||'Put the selected split parts back into one order')}" onclick="mergeSelected()">Merge</button><button class="b o s" onclick="removeFromDispatch()">Remove from dispatch</button><button class="b o s" onclick="SEL.dq.clear();loadDispatch()">Clear selection</button>`:'<span class="mut">Tick orders to print selected, or</span>'}
-   <span style="margin-left:auto"></span><button class="b o s" id="dq_discard" style="display:none" onclick="dqDiscard()">Discard edits</button><button class="b s" id="dq_save" disabled onclick="dqSave()">Save</button><button class="b g s" ${all?'':'disabled'} onclick="printQueue((window._dqData||[]).map(r=>r.order_id))">Print all labels (${all})</button></div>`;
+  h.innerHTML=`<div class="selbar">${n?`<b>${n} selected</b><button class="b s" onclick="printQueue([...SEL.dq])">Print labels (selected)</button><button class="b o s" ${mwhy?'disabled':''} title="${esc(mwhy||'Put the selected split parts back into one order')}" onclick="mergeSelected()">Merge</button><button class="b o s" onclick="removeFromDispatch()">Remove from dispatch</button><button class="b o s" onclick="clearDispatched([...SEL.dq])">Clear from list</button><button class="b o s" onclick="SEL.dq.clear();loadDispatch()">Clear selection</button>`:'<span class="mut">Tick orders to print selected, or</span>'}
+   <span style="margin-left:auto"></span>${(window._dqData||[]).some(r=>r.status==='dispatched')?'<button class="b o s" onclick="clearDispatched(null)">Clear all dispatched</button>':''}<button class="b o s" id="dq_discard" style="display:none" onclick="dqDiscard()">Discard edits</button><button class="b s" id="dq_save" disabled onclick="dqSave()">Save</button><button class="b g s" ${all?'':'disabled'} onclick="printQueue((window._dqData||[]).map(r=>r.order_id))">Print all labels (${all})</button></div>`;
   dqSaveState();
+}
+async function clearDispatched(ids){
+  const n=ids?ids.length:(window._dqData||[]).filter(r=>r.status==='dispatched').length;
+  if(!confirm(ids?'Clear the selected dispatched order(s) from this list? Orders that are not dispatched yet stay.':'Clear all '+n+' dispatched order(s) from this list? They stay in Sales as dispatched.'))return;
+  await act(async()=>{const r=await api('orders/dispatch-clear','POST',ids?{order_ids:ids}:{all:true});if(ids)SEL.dq.clear();toast(r.cleared+' cleared from the list');loadDispatch()});
 }
 async function removeFromDispatch(){
   if(!confirm('Send '+SEL.dq.size+' order(s) back to Sales as new orders?'))return;

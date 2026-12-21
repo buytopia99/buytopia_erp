@@ -398,6 +398,17 @@ check("set packing on an order", call("POST", f"orders/{dpo['order_id']}/edit", 
 check("unknown packing refused", call("POST", f"orders/{dpo['order_id']}/edit", {"packing_material_id": 999999})[0] == 400)
 check("clear packing", call("POST", f"orders/{dpo['order_id']}/edit", {"packing_material_id": ""})[0] == 200 and call("GET", f"orders/{dpo['order_id']}")[1]["packing"] is None)
 
+# ---------- dispatched orders stay in the list until cleared ----------
+s, ko = call("POST", "orders", {"customer_name": "Keep K", "mobile": "9111111106", "payment_method": "COD", "items": [{"product_id": 8, "qty": 1}]})
+kid = ko["order_id"]
+call("POST", "orders/bulk-status", {"order_ids": [kid], "status": "in_dispatch"})
+call("POST", f"orders/{kid}/tracking", {"barcode": "KEEP0001"})
+inq = lambda: [o["order_id"] for o in call("GET", "orders?limit=2000&queue=1")[1]]
+check("dispatched order stays in the dispatch list", kid in inq() and call("GET", f"orders/{kid}")[1]["status"] == "dispatched")
+check("old dispatched orders are not in the list", len(inq()) < 50 and all(call("GET", f"orders/{i}")[1]["status"] in ("in_dispatch", "label_printed", "dispatched") for i in inq()))
+check("clear removes it from the list", call("POST", "orders/dispatch-clear", {"order_ids": [kid]})[1]["cleared"] == 1 and kid not in inq())
+check("cleared order stays dispatched", call("GET", f"orders/{kid}")[1]["status"] == "dispatched")
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")
