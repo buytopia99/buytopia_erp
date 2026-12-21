@@ -7,6 +7,7 @@
 <link rel="icon" href="/logo.png">
 <style>
 @keyframes spin{to{transform:rotate(360deg)}}
+.reload{margin:8px 14px 0;padding:7px 10px;border:1px solid rgba(201,169,92,.6);background:transparent;color:#C9A95C;border-radius:6px;font-size:12px;cursor:pointer;width:calc(100% - 28px)}.reload:hover{background:rgba(201,169,92,.15)}.reload:disabled{opacity:.6;cursor:wait}
 @keyframes slide{from{background-position:-40% 0}to{background-position:140% 0}}
 #topbar{position:fixed;top:0;left:0;width:100%;height:3px;z-index:9999;opacity:0;transition:opacity .15s;pointer-events:none;background:linear-gradient(90deg,transparent,#C9A95C,#1E3A6E,transparent);background-size:40% 100%;background-repeat:no-repeat;animation:slide 1s linear infinite}
 #topbar.on{opacity:1}
@@ -77,6 +78,7 @@ th.srt{cursor:pointer;user-select:none}th.srt:hover{color:var(--navy)}
 <aside>
   <div class="logo"><img src="/logo.png" alt="BUYTOPIA"></div>
   <nav id="nav"></nav>
+  <button id="reload_btn" class="reload" title="Re-read the Google Sheet and show its latest data" onclick="reloadSheet()">↻ Reload from sheet</button>
   <div class="foot">BUYTOPIA ERP · Google Sheet database</div>
 </aside>
 <main><div id="view"></div></main>
@@ -272,6 +274,13 @@ VIEWS.dashboard=async v=>{
 
 /* ---------- Sales ---------- */
 let PRODUCTS=[],SERVICES=[];
+async function reloadSheet(){
+  const b=document.getElementById('reload_btn');if(b.disabled)return;
+  b.disabled=true;const t=b.textContent;b.innerHTML='<span class="spin"></span> Reloading… (up to a minute)';
+  try{await api('reload','POST',{});toast('Reloaded from the Google Sheet.');await loadRef();route()}
+  catch(e){toast(e.message,true)}
+  b.disabled=false;b.textContent=t;
+}
 async function loadRef(){[PRODUCTS,SERVICES]=await Promise.all([api('products'),api('services')])}
 VIEWS.sales=async v=>{
   await loadRef();

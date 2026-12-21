@@ -2100,6 +2100,18 @@ def sync_status(db, params, q, body):
     return {"mode": "sheet", "pending": STORE.pending, "error": STORE.last_error}
 
 
+@route("POST", "/api/reload")
+def reload_from_sheet(db, params, q, body):
+    """Re-read the whole Google Sheet into memory, so edits made directly in the sheet (or by the other copy of the app) show up."""
+    if STORE is None:
+        raise ApiError("This copy of the app has no Google Sheet to reload from.")
+    if STORE.pending and not STORE.sync():
+        raise ApiError("Your latest changes could not be saved to the Google Sheet yet, so nothing was reloaded (that would lose them). Try again in a moment.")
+    with _READY:
+        init_store()
+    return {"ok": True}
+
+
 @route("POST", "/api/sync-retry")
 def sync_retry(db, params, q, body):
     return {"ok": STORE.sync() if STORE is not None else True}
