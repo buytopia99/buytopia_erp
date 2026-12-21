@@ -2038,6 +2038,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path in ("", "/"):
             path = "/index.html"
+        elif path == "/favicon.ico":
+            path = "/favicon-48.png"
         full = os.path.normpath(os.path.join(STATIC, path.lstrip("/")))
         if not full.startswith(STATIC) or not os.path.isfile(full):
             self.send_response(404)
