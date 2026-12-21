@@ -6,6 +6,13 @@
 <title>BUYTOPIA ERP</title>
 <link rel="icon" href="/logo.png">
 <style>
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes slide{from{background-position:-40% 0}to{background-position:140% 0}}
+#topbar{position:fixed;top:0;left:0;width:100%;height:3px;z-index:9999;opacity:0;transition:opacity .15s;pointer-events:none;background:linear-gradient(90deg,transparent,#C9A95C,#1E3A6E,transparent);background-size:40% 100%;background-repeat:no-repeat;animation:slide 1s linear infinite}
+#topbar.on{opacity:1}
+.spin,button.busy::before{display:inline-block;width:12px;height:12px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite;vertical-align:-2px}
+button.busy::before{content:'';margin-right:7px}
+button.busy{pointer-events:none;opacity:.8}
 :root{--navy:#1E3A6E;--navy-d:#142a52;--gold:#C9A95C;--gold-l:#F5EEDB;--bg:#F4F6FA;--line:#E2E7F0;--text:#1c2433;--mut:#6b7689;--ok:#1f8a5b;--bad:#c0392b;--warn:#b7791f}
 *{box-sizing:border-box}
 body{margin:0;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:var(--text);background:var(--bg);display:flex;min-height:100vh}
@@ -74,17 +81,35 @@ th.srt{cursor:pointer;user-select:none}th.srt:hover{color:var(--navy)}
 </aside>
 <main><div id="view"></div></main>
 <div id="modal"></div>
+<div id="topbar"></div>
 <script>
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const inr=v=>'₹'+Number(v||0).toLocaleString('en-IN',{maximumFractionDigits:2});
 const fmt=v=>v?String(v).slice(0,16).replace('T',' '):'';
+/* loading feedback: a bar at the top while any request runs, and a spinner on the button that was just clicked */
+let PENDING=0,CLICK_BTN=null,CLICK_T=0,BUSY_BTN=null,BUSY_TIMER=null;
+document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('button');if(b&&!b.disabled){CLICK_BTN=b;CLICK_T=Date.now()}},true);
+function busyOn(){
+  PENDING++;clearTimeout(BUSY_TIMER);
+  const bar=document.getElementById('topbar');if(bar)bar.classList.add('on');
+  if(!BUSY_BTN&&CLICK_BTN&&CLICK_BTN.isConnected&&Date.now()-CLICK_T<2000&&!CLICK_BTN.closest('#nav')){BUSY_BTN=CLICK_BTN;BUSY_BTN.classList.add('busy')}
+}
+function busyOff(){
+  PENDING=Math.max(0,PENDING-1);
+  if(PENDING)return;
+  clearTimeout(BUSY_TIMER);   // short grace so a chain of requests shows one continuous spinner
+  BUSY_TIMER=setTimeout(()=>{if(PENDING)return;const bar=document.getElementById('topbar');if(bar)bar.classList.remove('on');if(BUSY_BTN){BUSY_BTN.classList.remove('busy');BUSY_BTN=null}},250);
+}
 async function api(path,method='GET',body){
-  const r=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
-  const d=await r.json().catch(()=>({}));
-  if(!r.ok)throw new Error(d.error||'Request failed');
-  if(r.headers.get('X-Sheet-Sync')==='pending')toast('Saved here, but the Google Sheet could not be updated yet. It will retry on the next change.',true);
-  return d;
+  busyOn();
+  try{
+    const r=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok)throw new Error(d.error||'Request failed');
+    if(r.headers.get('X-Sheet-Sync')==='pending')toast('Saved here, but the Google Sheet could not be updated yet. It will retry on the next change.',true);
+    return d;
+  }finally{busyOff()}
 }
 function toast(msg,err){const t=document.createElement('div');t.className='toast'+(err?' err':'');t.textContent=msg;document.body.appendChild(t);setTimeout(()=>t.remove(),3200)}
 async function act(fn){try{return await fn()}catch(e){toast(e.message,true)}}
@@ -103,7 +128,7 @@ async function route(){
   const p=(location.hash||'#dashboard').slice(1);
   document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.p===p));
   const fn=VIEWS[p]||VIEWS.dashboard;
-  $('#view').innerHTML='<p class="mut">Loading…</p>';
+  $('#view').innerHTML='<p class="mut"><span class="spin"></span> Loading…</p>';
   await act(()=>fn($('#view')));
 }
 window.onhashchange=route;
