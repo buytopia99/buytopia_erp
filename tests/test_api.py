@@ -309,6 +309,16 @@ pk = lambda o: call("GET", f"orders?q={o['order_code']}")[1][0]["packing"]
 check("packing shown for a single unit", pk(q1) == "BOX-Q")
 check("packing empty for quantity above 1", pk(q2) is None and pk(q3) is None)
 
+# ---------- packing chosen while splitting ----------
+s, pmq = call("POST", "packing-materials", {"material_key": "BOX-SPL", "kind": "box", "length_cm": 9, "width_cm": 9, "height_cm": 9})
+s, spo = call("POST", "orders", {"customer_name": "Split P", "mobile": "9888888890", "payment_method": "COD", "items": [{"product_id": 5, "qty": 2}, {"product_id": 6, "qty": 1}]})
+spl = call("GET", f"orders/{spo['order_id']}")[1]["lines"]
+check("bad packing id rejected", call("POST", f"orders/{spo['order_id']}/split", {"groups": [[{"line_id": spl[0]["line_id"], "qty": 2}], [{"line_id": spl[1]["line_id"], "qty": 1}]], "packing": [999999, None]})[0] == 400)
+s, spr = call("POST", f"orders/{spo['order_id']}/split", {"groups": [[{"line_id": spl[0]["line_id"], "qty": 2}], [{"line_id": spl[1]["line_id"], "qty": 1}]], "packing": [pmq["material_id"], None]})
+pks = {x["order_code"]: x["packing"] for x in (call("GET", f"orders?q={r['order_code']}")[1][0] for r in spr["orders"])}
+check("packing chosen for a 2-unit parcel is stored and shown", s == 200 and pks[spo["order_code"] + "-A"] == "BOX-SPL", str(pks))
+check("parcel with no choice has no packing here", pks[spo["order_code"] + "-B"] is None, str(pks))
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")

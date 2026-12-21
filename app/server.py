@@ -357,9 +357,11 @@ ORDER_SELECT = """SELECT o.order_id, o.order_code, o.ordered_at, o.payment_metho
     (SELECT group_concat(p.name || ' x' || l.qty, ', ') FROM sales_order_line l JOIN product p ON p.product_id=l.product_id
        WHERE l.order_id=o.order_id) AS items,
     (SELECT barcode FROM shipment WHERE order_id=o.order_id LIMIT 1) AS barcode,
-    CASE WHEN (SELECT SUM(qty) FROM sales_order_line WHERE order_id=o.order_id)=1 THEN
-      (SELECT m.material_key FROM sales_order_line l JOIN product_packaging k ON k.product_id=l.product_id
-         JOIN packing_material m ON m.material_id=k.packing_material_id WHERE l.order_id=o.order_id) END AS packing
+    COALESCE((SELECT material_key FROM packing_material WHERE material_id=o.packing_material_id),
+      CASE WHEN (SELECT SUM(qty) FROM sales_order_line WHERE order_id=o.order_id)=1 THEN
+        (SELECT m.material_key FROM sales_order_line l JOIN product_packaging k ON k.product_id=l.product_id
+           JOIN packing_material m ON m.material_id=k.packing_material_id WHERE l.order_id=o.order_id) END) AS packing,
+    o.packing_material_id
     FROM sales_order o JOIN customer c ON c.customer_id=o.customer_id
     LEFT JOIN dispatch_batch b ON b.batch_id=o.batch_id
     LEFT JOIN carrier_service cs ON cs.service_id=o.service_id"""
@@ -520,6 +522,15 @@ def order_split(db, params, q, body):
     groups = body.get("groups")
     if not isinstance(groups, list) or not 2 <= len(groups) <= 26:
         raise ApiError("split into between 2 and 26 parcels")
+    packs = list(body.get("packing") or [])
+    packs += [None] * (len(groups) - len(packs))
+    for i, v in enumerate(packs[:len(groups)]):
+        if v in (None, ""):
+            packs[i] = None
+        else:
+            packs[i] = int(to_num(v, -1))
+            if not one(db, "SELECT 1 AS x FROM packing_material WHERE material_id=?", (packs[i],)):
+                raise ApiError("packing material not found")
     used = {k: 0 for k in lines}
     clean = []
     for g in groups:
@@ -561,7 +572,7 @@ def order_split(db, params, q, body):
     for i, part in enumerate(clean):
         if i == 0:
             target = oid
-            db.execute("UPDATE sales_order SET order_code=?, status=? WHERE order_id=?", (codes[0], new_status, oid))
+            db.execute("UPDATE sales_order SET order_code=?, status=?, packing_material_id=? WHERE order_id=?", (codes[0], new_status, packs[0], oid))
             for lid in lines:
                 if lid not in share[0]:
                     db.execute("DELETE FROM sales_order_line WHERE line_id=?", (lid,))
@@ -569,9 +580,9 @@ def order_split(db, params, q, body):
                 db.execute("UPDATE sales_order_line SET qty=?, amount=?, cost=? WHERE line_id=?", (qty, a, c, lid))
         else:
             note = ((o["notes"] + " · ") if o["notes"] else "") + f"split from {base}"
-            cur = db.execute("""INSERT INTO sales_order (order_code, customer_id, address_id, ordered_at, payment_method, service_id, batch_id, bill_file, status, notes)
-                                VALUES (?,?,?,?,?,?,?,?,?,?)""", (codes[i], o["customer_id"], o["address_id"], o["ordered_at"], o["payment_method"],
-                                                                  o["service_id"], o["batch_id"], o["bill_file"], new_status, note))
+            cur = db.execute("""INSERT INTO sales_order (order_code, customer_id, address_id, ordered_at, payment_method, service_id, batch_id, bill_file, status, notes, packing_material_id)
+                                VALUES (?,?,?,?,?,?,?,?,?,?,?)""", (codes[i], o["customer_id"], o["address_id"], o["ordered_at"], o["payment_method"],
+                                                                  o["service_id"], o["batch_id"], o["bill_file"], new_status, note, packs[i]))
             target = cur.lastrowid
             for lid, (qty, a, c) in share[i].items():
                 db.execute("INSERT INTO sales_order_line (order_id, product_id, qty, amount, cost) VALUES (?,?,?,?,?)",

@@ -891,10 +891,10 @@ async function loadDispatch(){
 let SPLIT=null;
 const splitLetter=i=>String.fromCharCode(65+i);
 async function splitForm(orderId){
-  const d=await api('orders/'+orderId);
-  const units=[];d.lines.forEach(l=>{for(let i=1;i<=l.qty;i++)units.push({line_id:l.line_id,product:l.product,n:i,qty:l.qty,amount:l.amount,cost:l.cost,g:0})});
+  const [d,pm,prods]=await Promise.all([api('orders/'+orderId),api('packing-materials'),api('products')]);
+  const units=[];d.lines.forEach(l=>{for(let i=1;i<=l.qty;i++)units.push({line_id:l.line_id,product_id:l.product_id,product:l.product,n:i,qty:l.qty,amount:l.amount,cost:l.cost,g:0})});
   if(units.length<2){toast('This order has only one unit, nothing to split',true);return}
-  SPLIT={d,units,style:localStorage.getItem('bt_split_style')||'letters'};
+  SPLIT={d,units,style:localStorage.getItem('bt_split_style')||'letters',pm:pm.filter(m=>m.is_active),prod:Object.fromEntries(prods.map(p=>[p.product_id,p.packing_material_id])),pack:{}};
   splitPreset('product');
   if(new Set(SPLIT.units.map(u=>u.g)).size<2)splitPreset('unit');
   splitDraw();
@@ -904,12 +904,17 @@ function splitPreset(kind){
   u.forEach((x,i)=>{x.g=kind==='unit'?i:kind==='all'?0:(seen.has(x.line_id)?seen.get(x.line_id):(seen.set(x.line_id,seen.size),seen.size-1))});
   if(SPLIT.drawn)splitDraw();
 }
+function splitPack(g,v){SPLIT.pack[g]=v;splitDraw()}
+function splitPackOf(g,units){ // chosen packing, else the product's own packing when the parcel is a single unit
+  if(g in SPLIT.pack)return SPLIT.pack[g];
+  return units.length===1?(SPLIT.prod[units[0].product_id]||''):'';
+}
 function splitSet(i,v){SPLIT.units[i].g=+v;splitDraw()}
 function splitStyle(v){SPLIT.style=v;localStorage.setItem('bt_split_style',v);splitDraw()}
 function splitGroups(){ // parcels in order of first appearance
   const order=[...new Set(SPLIT.units.map(u=>u.g))];
   return order.map(g=>{const per=new Map();SPLIT.units.filter(u=>u.g===g).forEach(u=>per.set(u.line_id,(per.get(u.line_id)||0)+1));
-    return {items:[...per].map(([line_id,qty])=>({line_id,qty})),units:SPLIT.units.filter(u=>u.g===g)}});
+    const us=SPLIT.units.filter(u=>u.g===g);return {g,items:[...per].map(([line_id,qty])=>({line_id,qty})),units:us,pack:splitPackOf(g,us)}});
 }
 function splitDraw(){
   SPLIT.drawn=true;
@@ -922,13 +927,14 @@ function splitDraw(){
    <span style="margin-left:auto"></span><label style="margin:0">ID suffix <select onchange="splitStyle(this.value)" style="width:auto"><option value="letters" ${SPLIT.style==='letters'?'selected':''}>-A, -B, -C</option><option value="numbers" ${SPLIT.style==='numbers'?'selected':''}>-1, -2, -3</option></select></label></div>
   <div class="tw"><table><thead><tr><th>Unit</th><th>Product</th><th>Parcel</th></tr></thead><tbody>${SPLIT.units.map((u,i)=>`<tr><td>${i+1}</td><td>${esc(u.product)}${u.qty>1?` <span class="mut">(${u.n} of ${u.qty})</span>`:''}</td><td><select onchange="splitSet(${i},this.value)" style="width:auto">${opts(u.g)}</select></td></tr>`).join('')}</tbody></table></div>
   <h3 style="margin:12px 0 4px">Result: ${gs.length} parcel${gs.length>1?'s':''}</h3>
-  ${gs.map((g,i)=>`<div style="padding:6px 10px;margin:4px 0;background:#f1f5fb;border-radius:6px"><b>${esc(code(i))}</b> · ${g.items.map(it=>{const u=SPLIT.units.find(x=>x.line_id===it.line_id);return esc(u.product)+' ×'+it.qty}).join(', ')}</div>`).join('')}
+  ${gs.map((g,i)=>`<div style="padding:6px 10px;margin:4px 0;background:#f1f5fb;border-radius:6px"><b>${esc(code(i))}</b> · ${g.items.map(it=>{const u=SPLIT.units.find(x=>x.line_id===it.line_id);return esc(u.product)+' ×'+it.qty}).join(', ')}
+   <div style="margin-top:4px"><label style="display:inline">Packing</label> <select onchange="splitPack(${g.g},this.value)" style="width:auto"><option value="">— none —</option>${SPLIT.pm.map(m=>`<option value="${m.material_id}" ${String(m.material_id)===String(g.pack)?'selected':''}>${esc(m.material_key)} (${m.kind}, ${m.length_cm}×${m.width_cm}×${m.height_cm} cm)</option>`).join('')}</select></div></div>`).join('')}
   <div class="bar" style="margin-top:12px"><button class="b g" ${gs.length<2?'disabled':''} onclick="splitSave()">${gs.length<2?'Choose at least 2 parcels':'Split into '+gs.length+' orders'}</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
 }
 async function splitSave(){
   const gs=splitGroups();if(gs.length<2)return;
   await act(async()=>{
-    const r=await api('orders/'+SPLIT.d.order_id+'/split','POST',{groups:gs.map(g=>g.items),suffix:SPLIT.style});
+    const r=await api('orders/'+SPLIT.d.order_id+'/split','POST',{groups:gs.map(g=>g.items),packing:gs.map(g=>g.pack||null),suffix:SPLIT.style});
     closeModal();toast('Split into '+r.orders.map(x=>x.order_code).join(', '));SPLIT=null;
     if(document.getElementById('dq')){loadDispatch();if(typeof loadScanCache==='function')loadScanCache()}else route();
   });

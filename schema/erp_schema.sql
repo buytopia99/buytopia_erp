@@ -147,7 +147,8 @@ CREATE TABLE sales_order (
     bill_file      TEXT,
     status         TEXT NOT NULL DEFAULT 'new'
                    CHECK (status IN ('new', 'in_dispatch', 'label_printed', 'packed', 'dispatched', 'delivered', 'returned', 'cancelled')),
-    notes          TEXT
+    notes          TEXT,
+    packing_material_id INTEGER REFERENCES packing_material (material_id) ON DELETE SET NULL
 );
 CREATE INDEX idx_order_date ON sales_order (ordered_at);
 CREATE INDEX idx_order_customer ON sales_order (customer_id);
