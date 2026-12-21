@@ -35,6 +35,19 @@ CREATE TABLE product_packaging (
     height_cm  NUMERIC CHECK (height_cm >= 0)
 );
 
+CREATE TABLE packing_material (
+    material_id  INTEGER PRIMARY KEY,
+    material_key TEXT NOT NULL UNIQUE,
+    label        TEXT NOT NULL,
+    kind         TEXT NOT NULL CHECK (kind IN ('box', 'cover')),
+    length_cm    NUMERIC CHECK (length_cm >= 0),
+    width_cm     NUMERIC CHECK (width_cm >= 0),
+    height_cm    NUMERIC CHECK (height_cm >= 0),
+    x_cm         NUMERIC CHECK (x_cm >= 0),
+    y_cm         NUMERIC CHECK (y_cm >= 0),
+    is_active    INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
+);
+
 CREATE TABLE customer (
     customer_id   INTEGER PRIMARY KEY,
     customer_code TEXT NOT NULL UNIQUE,

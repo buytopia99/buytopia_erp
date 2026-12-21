@@ -241,6 +241,23 @@ check("clear weight", call("PUT", f"products/{pw['product_id']}", {"weight_g": "
 s, r = call("POST", "products/bulk", {"rows": [{"name": "Weight Test", "weight_g": "700"}, {"name": "Weight Test 2", "selling_price": "5", "weight_g": "90"}]})
 check("bulk import sets weight", s == 200 and wt(pw["product_id"]) == 700 and any(p["name"] == "Weight Test 2" and p["weight_g"] == 90 for p in call("GET", "products")[1]), str(r))
 
+# ---------- packing materials ----------
+s, bx = call("POST", "packing-materials", {"material_key": "box-s", "label": "Small box", "kind": "box", "length_cm": "20", "width_cm": "15", "height_cm": "10"})
+check("create box", s == 200 and bx["material_key"] == "BOX-S" and bx["x_cm"] is None, str(bx))
+s, cv = call("POST", "packing-materials", {"material_key": "COVER-A", "label": "Paper cover A", "kind": "cover", "x_cm": "30", "y_cm": "40"})
+check("create cover", s == 200 and cv["y_cm"] == 40 and cv["height_cm"] is None, str(cv))
+check("duplicate key rejected", call("POST", "packing-materials", {"material_key": "BOX-S", "label": "x", "kind": "cover", "x_cm": 1, "y_cm": 1})[0] == 400)
+check("box needs height", call("POST", "packing-materials", {"material_key": "B2", "label": "x", "kind": "box", "length_cm": 1, "width_cm": 1})[0] == 400)
+check("cover needs y", call("POST", "packing-materials", {"material_key": "C2", "label": "x", "kind": "cover", "x_cm": 5})[0] == 400)
+check("bad type rejected", call("POST", "packing-materials", {"material_key": "Z", "label": "x", "kind": "bag"})[0] == 400)
+check("zero size rejected", call("POST", "packing-materials", {"material_key": "Z", "label": "x", "kind": "cover", "x_cm": 0, "y_cm": 5})[0] == 400)
+s, up = call("PUT", f"packing-materials/{bx['material_id']}", {"label": "Small box v2", "height_cm": "12"})
+check("update box", s == 200 and up["height_cm"] == 12 and up["length_cm"] == 20 and up["label"] == "Small box v2", str(up))
+check("switch type to cover", call("PUT", f"packing-materials/{bx['material_id']}", {"kind": "cover", "x_cm": 9, "y_cm": 8})[1]["length_cm"] is None)
+check("deactivate", call("PUT", f"packing-materials/{cv['material_id']}", {"is_active": 0})[1]["is_active"] == 0)
+check("list materials", len(call("GET", "packing-materials")[1]) >= 2)
+check("delete material", call("POST", f"packing-materials/{cv['material_id']}/delete", {})[0] == 200 and all(m["material_id"] != cv["material_id"] for m in call("GET", "packing-materials")[1]))
+
 # ---------- stock integrity ----------
 s, prods = call("GET", "products")
 s, sv = call("GET", "reports/stock-value")

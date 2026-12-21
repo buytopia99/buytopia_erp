@@ -257,6 +257,71 @@ def product_update(db, params, q, body):
     return one(db, "SELECT p.*, (SELECT weight_g FROM product_packaging k WHERE k.product_id=p.product_id) AS weight_g FROM product p WHERE product_id=?", (params["id"],))
 
 
+# ====================== Packing materials (boxes and covers) ======================
+def _pm_values(body, existing=None):
+    """Validate and normalise a packing material. Box: length x width x height. Cover (paper): x and y."""
+    e = existing or {}
+    key = str(body.get("material_key", e.get("material_key", "")) or "").strip().upper()
+    label = str(body.get("label", e.get("label", "")) or "").strip()
+    kind = str(body.get("kind", e.get("kind", "")) or "").strip().lower()
+    if not key:
+        raise ApiError("'material_key' is required")
+    if not label:
+        raise ApiError("'label' is required")
+    if kind not in ("box", "cover"):
+        raise ApiError("type must be box or cover")
+    dims = {}
+    names = ("length_cm", "width_cm", "height_cm") if kind == "box" else ("x_cm", "y_cm")
+    for n in ("length_cm", "width_cm", "height_cm", "x_cm", "y_cm"):
+        if n not in names:
+            dims[n] = None
+            continue
+        v = body.get(n, e.get(n))
+        if v in (None, ""):
+            raise ApiError(("length, width and height" if kind == "box" else "x and y") + f" are required for a {kind}")
+        v = to_num(v, -1)
+        if v <= 0:
+            raise ApiError(f"{n[:-3]} must be a number greater than 0")
+        dims[n] = v
+    active = 1 if str(body.get("is_active", e.get("is_active", 1))) in ("1", "True", "true") else 0
+    return {"material_key": key, "label": label, "kind": kind, **dims, "is_active": active}
+
+
+@route("GET", "/api/packing-materials")
+def packing_materials(db, params, q, body):
+    return rows(db, "SELECT * FROM packing_material ORDER BY kind, material_key")
+
+
+@route("POST", "/api/packing-materials")
+def packing_material_create(db, params, q, body):
+    v = _pm_values(body)
+    if db.execute("SELECT 1 FROM packing_material WHERE material_key=?", (v["material_key"],)).fetchone():
+        raise ApiError(f"key {v['material_key']} already exists")
+    cols = ", ".join(v)
+    cur = db.execute(f"INSERT INTO packing_material ({cols}) VALUES ({','.join('?' * len(v))})", tuple(v.values()))
+    return one(db, "SELECT * FROM packing_material WHERE material_id=?", (cur.lastrowid,))
+
+
+@route("PUT", r"/api/packing-materials/(?P<id>\d+)")
+def packing_material_update(db, params, q, body):
+    cur = one(db, "SELECT * FROM packing_material WHERE material_id=?", (params["id"],))
+    if not cur:
+        raise ApiError("packing material not found", 404)
+    v = _pm_values(body, cur)
+    if db.execute("SELECT 1 FROM packing_material WHERE material_key=? AND material_id<>?", (v["material_key"], params["id"])).fetchone():
+        raise ApiError(f"key {v['material_key']} already exists")
+    db.execute(f"UPDATE packing_material SET {', '.join(k + '=?' for k in v)} WHERE material_id=?", (*v.values(), params["id"]))
+    return one(db, "SELECT * FROM packing_material WHERE material_id=?", (params["id"],))
+
+
+@route("POST", r"/api/packing-materials/(?P<id>\d+)/delete")
+def packing_material_delete(db, params, q, body):
+    if not db.execute("SELECT 1 FROM packing_material WHERE material_id=?", (params["id"],)).fetchone():
+        raise ApiError("packing material not found", 404)
+    db.execute("DELETE FROM packing_material WHERE material_id=?", (params["id"],))
+    return {"ok": True}
+
+
 @route("POST", "/api/stock/adjust")
 def stock_adjust(db, params, q, body):
     need(body, "product_id", "qty_change", "note")

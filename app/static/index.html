@@ -94,7 +94,7 @@ const tag=s=>`<span class="tag ${esc(String(s).replace(/ /g,''))}">${esc(String(
 const val=id=>document.getElementById(id).value;
 
 const PAGES=[
- ['dashboard','▦','Dashboard'],['sales','🛒','Sales'],['customers','👥','Customers'],['products','📦','Products & stock'],
+ ['dashboard','▦','Dashboard'],['sales','🛒','Sales'],['customers','👥','Customers'],['products','📦','Products & stock'],['packing','📏','Packing materials'],
  ['purchase','🧾','Purchase'],['dispatch','🚚','Packing & dispatch'],['tracking','📍','Tracking'],
  ['finance','💰','Finance'],['loans','🤝','Loans'],['reports','📊','Reports'],['settings','⚙','Settings']];
 $('#nav').innerHTML=PAGES.map(p=>`<button data-p="${p[0]}"><span class="ic">${p[1]}</span>${p[2]}</button>`).join('');
@@ -693,6 +693,52 @@ function adjustForm(id,name){
   <div class="bar"><button class="b g" onclick="saveAdjust(${id})">Save</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
 }
 async function saveAdjust(id){await act(async()=>{await api('stock/adjust','POST',{product_id:id,qty_change:val('a_q'),note:val('a_n')});closeModal();toast('Stock adjusted');route()})}
+
+/* ---------- Packing materials ---------- */
+VIEWS.packing=async v=>{
+  const d=await api('packing-materials');window._pm=d;
+  v.innerHTML=head('Packing materials','<button class="b g" onclick="pmForm()">+ New packing material</button>')+`<div class="card"><p class="mut">Boxes have length, width and height. Covers (paper) have an X and Y size. All sizes in cm. The key is a short unique code you choose (for example BOX-S or COVER-A).</p>${fbar('pm',[
+   {k:'q',label:'Search',ph:'key or label',w:'220px'},{k:'kind',label:'Type',type:'select',opts:[['','All'],['box','Box'],['cover','Cover']]},
+   {k:'active',label:'Active',type:'select',opts:[['1','Active only'],['','All'],['0','Inactive only']],def:'1'}],filterPm)}<div id="pm"></div></div>`;
+  document.getElementById('pm_active').value='1';filterPm();
+};
+const pmSize=r=>r.kind==='box'?`${r.length_cm} × ${r.width_cm} × ${r.height_cm} cm`:`${r.x_cm} × ${r.y_cm} cm`;
+function filterPm(){
+  const f=fvals('pm'),q=(f.q||'').toLowerCase();
+  const d=window._pm.filter(p=>(!q||p.material_key.toLowerCase().includes(q)||p.label.toLowerCase().includes(q))&&(!f.kind||p.kind===f.kind)&&(!f.active||String(p.is_active)===f.active));
+  fsum('pm',`${d.length} packing materials`);
+  listTable('pm',[{h:'Key',f:r=>'<b>'+esc(r.material_key)+'</b>',s:r=>r.material_key},{h:'Label',f:r=>esc(r.label),s:r=>r.label},{h:'Type',f:r=>r.kind==='box'?'Box':'Cover (paper)',s:r=>r.kind},
+   {h:'Length',n:1,f:r=>r.length_cm??'',s:r=>r.length_cm??-1},{h:'Width',n:1,f:r=>r.width_cm??'',s:r=>r.width_cm??-1},{h:'Height',n:1,f:r=>r.height_cm??'',s:r=>r.height_cm??-1},
+   {h:'X',n:1,f:r=>r.x_cm??'',s:r=>r.x_cm??-1},{h:'Y',n:1,f:r=>r.y_cm??'',s:r=>r.y_cm??-1},
+   {h:'Active',f:r=>r.is_active?'<span class="tag done">Active</span>':'<span class="tag">Inactive</span>',s:r=>r.is_active},
+   {h:'',f:r=>`<button class="b o s" onclick="pmForm(${r.material_id})">Edit</button> <button class="b o s" onclick="pmDelete(${r.material_id})">Delete</button>`}],d,null,'packing_materials');
+}
+function pmForm(id){
+  const p=id?window._pm.find(x=>x.material_id===id):{kind:'box',is_active:1};
+  modal(`<h2>${id?'Edit':'New'} packing material</h2><div class="row">
+   <div><label>Key * <span class="mut">(unique code)</span></label><input id="pm_k" value="${esc(p.material_key||'')}" placeholder="BOX-S"></div>
+   <div><label>Label *</label><input id="pm_l" value="${esc(p.label||'')}" placeholder="Small box"></div>
+   <div><label>Type *</label><select id="pm_t" onchange="pmKind()"><option value="box" ${p.kind==='box'?'selected':''}>Box</option><option value="cover" ${p.kind==='cover'?'selected':''}>Cover (paper)</option></select></div></div>
+  <div class="row" id="pm_box"><div><label>Length (cm) *</label><input id="pm_len" type="number" step="0.1" min="0" value="${p.length_cm??''}"></div><div><label>Width (cm) *</label><input id="pm_w" type="number" step="0.1" min="0" value="${p.width_cm??''}"></div><div><label>Height (cm) *</label><input id="pm_h" type="number" step="0.1" min="0" value="${p.height_cm??''}"></div></div>
+  <div class="row" id="pm_cov"><div><label>X (cm) *</label><input id="pm_x" type="number" step="0.1" min="0" value="${p.x_cm??''}"></div><div><label>Y (cm) *</label><input id="pm_y" type="number" step="0.1" min="0" value="${p.y_cm??''}"></div></div>
+  <label style="display:flex;gap:6px;align-items:center;margin:8px 0"><input id="pm_a" type="checkbox" style="width:auto" ${p.is_active?'checked':''}> Active</label>
+  <div class="bar"><button class="b g" onclick="pmSave(${id||0})">Save</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
+  pmKind();
+}
+function pmKind(){const b=val('pm_t')==='box';document.getElementById('pm_box').style.display=b?'':'none';document.getElementById('pm_cov').style.display=b?'none':''}
+async function pmSave(id){
+  await act(async()=>{
+    const box=val('pm_t')==='box';
+    const body={material_key:val('pm_k'),label:val('pm_l'),kind:val('pm_t'),is_active:document.getElementById('pm_a').checked?1:0};
+    if(box){body.length_cm=val('pm_len');body.width_cm=val('pm_w');body.height_cm=val('pm_h')}else{body.x_cm=val('pm_x');body.y_cm=val('pm_y')}
+    await api('packing-materials'+(id?'/'+id:''),id?'PUT':'POST',body);closeModal();toast('Saved');route();
+  });
+}
+async function pmDelete(id){
+  const p=window._pm.find(x=>x.material_id===id);
+  if(!confirm('Delete '+p.material_key+' ('+p.label+')? This cannot be undone. To keep it but hide it, edit it and untick Active instead.'))return;
+  await act(async()=>{await api('packing-materials/'+id+'/delete','POST',{});toast('Deleted');route()});
+}
 
 /* ---------- Purchase ---------- */
 VIEWS.purchase=async v=>{
