@@ -1237,7 +1237,7 @@ def tracking_import(db, params, q, body):
 
 COURIER_HEADERS = ["SERIAL NUMBER", "BARCODE NO", "PHYSICAL WEIGHT", "REG", "OTP", "RECEIVER CITY", "RECEIVER PINCODE", "RECEIVER NAME",
                    "RECEIVER ADD LINE 1", "RECEIVER ADD LINE 2", "RECEIVER ADD LINE 3", "ACK", "SENDER MOBILE NO", "RECEIVER MOBILE NO",
-                   "PREPAYMENT CODE", "VALUE OF PREPAYMENT", "CODR/COD", "VALUE FOR CODR/COD", "DECLARED VALUE", "INSURANCE TYPE",
+                   "PREPAYMENT CODE", "VALUE OF PREPAYMENT", "CODR/COD", "VALUE FOR CODR/COD", "INSURANCE TYPE",
                    "VALUE OF INSURANCE", "SHAPE OF ARTICLE", "LENGTH", "BREADTH/DIAMETER", "HEIGHT", "PRIORITY FLAG", "DELIVERY INSTRUCTION",
                    "DELIVERY SLOT", "INSTRUCTION RTS", "SENDER NAME", "SENDER COMPANY NAME", "SENDER CITY", "SENDER STATE/UT", "SENDER PINCODE",
                    "SENDER EMAILID", "SENDER ALT CONTACT", "SENDER KYC", "SENDER TAX", "RECEIVER COMPANY NAME", "RECEIVER STATE/UT",
@@ -1271,17 +1271,23 @@ def export_courier(db, params, q, body):
             "ACK": "FALSE", "SENDER MOBILE NO": company["mobile"], "RECEIVER MOBILE NO": r["mobile"],
             "CODR/COD": "COD" if cod else "", "VALUE FOR CODR/COD": r["amount"] if cod else "", "DECLARED VALUE": r["amount"],
             "SHAPE OF ARTICLE": "NROL", "LENGTH": r["length_cm"] or "", "BREADTH/DIAMETER": r["breadth_cm"] or "", "HEIGHT": r["height_cm"] or "",
-            "PRIORITY FLAG": "FALSE", "SENDER NAME": company["name"], "SENDER CITY": company["city"], "SENDER STATE/UT": company["state"],
-            "SENDER PINCODE": company["pincode"], "RECEIVER STATE/UT": r["state"] or "", "ALT ADDRESS FLAG": "FALSE", "BULK REFERENCE": r["order_code"],
-            "SENDER ADD LINE 1": clean_addr(company["address_line1"]), "SENDER ADD LINE 2": clean_addr(company["address_line2"]), "SENDER ADD LINE 3": clean_addr(company["address_line3"]),
+            "PRIORITY FLAG": 0, "SENDER NAME": company["name"], "SENDER CITY": company["city"], "SENDER STATE/UT": company["state"],
+            "SENDER PINCODE": company["pincode"], "RECEIVER STATE/UT": r["state"] or "", "ALT ADDRESS FLAG": 0, "BULK REFERENCE": r["order_code"],
+            "SENDER ADD LINE 1": clean_addr(company["address_line1"]), "SENDER ADD LINE 2": clean_addr(company["address_line2"]), "SENDER ADD LINE 3": clean_addr(company["address_line3"], "-"),
         }
         w.writerow([line.get(h, "") for h in COURIER_HEADERS])
     return Raw(out.getvalue().encode("utf-8"), "text/csv", "courier_export.csv")
 
 
-def clean_addr(text):
-    """India Post sheet: UPPERCASE letters, digits and single spaces only (commas, dots, slashes etc. become spaces)."""
-    return re.sub(r" +", " ", re.sub(r"[^A-Za-z0-9 ]", " ", str(text or "").replace("\n", " "))).strip().upper()
+def clean_addr(text, keep=""):
+    """India Post sheet: UPPERCASE letters, digits and single spaces only (commas, dots, slashes etc. become spaces); keep= extra characters to allow."""
+    return re.sub(r" +", " ", re.sub(r"[^A-Za-z0-9 %s]" % re.escape(keep), " ", str(text or "").replace("\n", " "))).strip().upper()
+
+
+def post_office_so(text):
+    """India Post writes a post office as 'NAME SO' (sub office)."""
+    t = clean_addr(text)
+    return t if not t or t.endswith(" SO") else t + " SO"
 
 
 def make_xlsx(table, sheet="Sheet1", text_cols=()):
@@ -1356,15 +1362,15 @@ def export_dispatch_xlsx(db, params, q, body):
         amount = int(amount) if amount == int(amount) else amount
         out_rows.append({
             "BARCODE NO": r["barcode"], "PHYSICAL WEIGHT": int(weight["w"]) if weight and weight["w"] and not weight["blank"] else "",
-            "REG": "FALSE", "OTP": "FALSE", "RECEIVER CITY": a.get("city") or "", "RECEIVER PINCODE": a.get("pincode") or "", "RECEIVER NAME": c["name"],
-            "RECEIVER ADD LINE 1": clean_addr(a.get("line1")), "RECEIVER ADD LINE 2": clean_addr(a.get("line2")), "RECEIVER ADD LINE 3": clean_addr(a.get("line3")),
-            "ACK": "FALSE", "SENDER MOBILE NO": company["mobile"], "RECEIVER MOBILE NO": c["mobile"],
-            "CODR/COD": "COD" if cod else "", "VALUE FOR CODR/COD": amount if cod else "", "DECLARED VALUE": amount,
+            "REG": 0, "OTP": 0, "RECEIVER CITY": clean_addr(a.get("line3")) or clean_addr(a.get("city")), "RECEIVER PINCODE": a.get("pincode") or "", "RECEIVER NAME": c["name"],
+            "RECEIVER ADD LINE 1": clean_addr(a.get("line1")), "RECEIVER ADD LINE 2": post_office_so(a.get("line2")), "RECEIVER ADD LINE 3": clean_addr(a.get("line3")),
+            "ACK": 0, "SENDER MOBILE NO": company["mobile"], "RECEIVER MOBILE NO": c["mobile"],
+            "CODR/COD": "cod" if cod else "", "VALUE FOR CODR/COD": amount if cod else "",
             "SHAPE OF ARTICLE": "NROL", "LENGTH": mat["length_cm"] if mat else "", "BREADTH/DIAMETER": mat["width_cm"] if mat else "", "HEIGHT": mat["height_cm"] if mat else "",
-            "PRIORITY FLAG": "FALSE", "SENDER NAME": company["name"], "SENDER CITY": company["city"], "SENDER STATE/UT": company["state"],
+            "PRIORITY FLAG": 0, "SENDER NAME": company["name"], "SENDER CITY": company["city"], "SENDER STATE/UT": company["state"],
             "SENDER PINCODE": company["pincode"], "RECEIVER STATE/UT": a.get("state") or "", "RECEIVER ALT CONTACT": c["alt_mobile"] or "",
-            "ALT ADDRESS FLAG": "FALSE", "BULK REFERENCE": r["order_code"],
-            "SENDER ADD LINE 1": clean_addr(company["address_line1"]), "SENDER ADD LINE 2": clean_addr(company["address_line2"]), "SENDER ADD LINE 3": clean_addr(company["address_line3"]),
+            "ALT ADDRESS FLAG": 0, "BULK REFERENCE": r["order_code"],
+            "SENDER ADD LINE 1": clean_addr(company["address_line1"]), "SENDER ADD LINE 2": clean_addr(company["address_line2"]), "SENDER ADD LINE 3": clean_addr(company["address_line3"], "-"),
         })
     if missing:
         raise ApiError("these orders have no tracking ID yet: " + ", ".join(missing))
@@ -1375,7 +1381,7 @@ def export_dispatch_xlsx(db, params, q, body):
         line["SERIAL NUMBER"] = i
         table.append([line.get(h, "") for h in COURIER_HEADERS])
     return Raw(make_xlsx(table, "Sales - Dispatch O_P", COURIER_TEXT_COLS),
-               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "dispatch_%s.xlsx" % today())
+               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Bulk_CoD_Cash_BUYTOPIA_%s.xlsx" % datetime.now().strftime("%d-%m-%Y"))
 
 
 # ====================== Finance ======================

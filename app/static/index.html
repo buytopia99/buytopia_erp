@@ -1182,7 +1182,7 @@ async function downloadDispatchXlsx(ids){
     try{
       const r=await fetch('/api/export/dispatch-xlsx',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order_ids:ids})});
       if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.error||'Export failed')}
-      downloadBlob('dispatch_'+new Date().toISOString().slice(0,10)+'.xlsx',await r.blob());
+      downloadBlob('Bulk_CoD_Cash_BUYTOPIA_'+new Date().toLocaleDateString('en-GB').replace(/\//g,'-')+'.xlsx',await r.blob());
       toast(rows.length+' order(s) exported');
     }finally{busyOff()}
   });
