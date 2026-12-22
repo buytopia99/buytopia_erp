@@ -1656,7 +1656,7 @@ def gemini_call(path, payload=None):
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, method="POST" if data else "GET",
                                  headers={"x-goog-api-key": GEMINI["key"], "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=30, context=SSL_CONTEXT) as resp:
+    with urllib.request.urlopen(req, timeout=90, context=SSL_CONTEXT) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -1693,6 +1693,7 @@ def address_lines(r):
     """Address 1/2/3 of a pasted or imported row. Gemini gives address1-3; a single text is split into lines."""
     a1 = str(r.get("address1") or r.get("address") or "").strip()
     a2, a3 = str(r.get("address2") or "").strip(), str(r.get("address3") or "").strip()
+    a1, a2, a3 = (split_label(x)[1] if split_label(x)[0] in ("address", "post", "district", "") else x for x in (a1, a2, a3))
     if not a2 and not a3:
         a1, a2, a3 = split_address(a1)
     return a1, a2, a3
@@ -1741,6 +1742,22 @@ def parse_with_gemini(text, products):
     return json.loads(raw)
 
 
+LABEL_RE = re.compile(r"^\W*(name|customer name|address|addr|add|district|dist|dt|post office|post|po|p\.?o|pin ?code|pin|phone|mobile|mob|contact|whatsapp)\s*[:\-\u2013]\s*(.*)$", re.I)
+INVISIBLE = re.compile(r"[\u2060\u200b\u200c\u200d\u200e\u200f\ufeff\u00a0]")
+
+
+def split_label(line):
+    """'Post : Meloor' -> ('post', 'Meloor'); a line with no label -> ('', line). Bullets and invisible characters are dropped."""
+    line = INVISIBLE.sub(" ", str(line or "")).strip()
+    m = LABEL_RE.match(line)
+    if not m:
+        return "", re.sub(r"^[\W_]+", "", line) if re.match(r"^[•*\-–·]+\s", line) else line
+    key = m.group(1).lower().replace(" ", "").replace(".", "")
+    key = {"customername": "name", "addr": "address", "add": "address", "dist": "district", "dt": "district", "postoffice": "post", "po": "post",
+           "pincode": "pin", "mob": "mobile", "phone": "mobile", "contact": "mobile", "whatsapp": "mobile"}.get(key, key)
+    return key, m.group(2).strip(" ,")
+
+
 def parse_locally(text):
     blocks = [b for b in re.split(r"\n\s*\n", text.replace("\r", "")) if b.strip()]
     res = []
@@ -1754,8 +1771,20 @@ def parse_locally(text):
         amt = re.search(r"(?:cod|rs\.?|₹|amount)\D{0,4}(\d{2,6})", joined, re.I)
         is_cod = bool(re.search(r"\bcod\b|cash on delivery", joined, re.I))
         prepaid = bool(re.search(r"prepaid|paid|gpay|upi", joined, re.I)) and not is_cod
-        body = [l for l in lines if not (mob and mob[0] in squash(l)) and not re.fullmatch(r"(?i)\s*(cod.*|prepaid.*)", l)
-                and not re.fullmatch(r"\D*\d{6}\D*", l)]
+        lab = {}
+        for l in lines:
+            k, v = split_label(l)
+            if k in ("name", "address", "district", "post") and v and k not in lab:
+                lab[k] = v
+        body = [split_label(l)[1] for l in lines if not (mob and mob[0] in squash(l)) and not re.fullmatch(r"(?i)\s*(cod.*|prepaid.*)", l)
+                and not re.fullmatch(r"\D*\d{6}\D*", l) and split_label(l)[0] not in ("pin", "mobile")]
+        if lab:      # a labelled message (Name: / Address: / District: / Post: / Pin: / Phone:)
+            house = re.split(r"[,\n]", lab.get("address", ""))[0].strip()
+            res.append({"name": lab.get("name") or (body[0] if body else ""), "address": house, "address2": lab.get("post", ""),
+                        "address3": lab.get("district", ""), "pincode": pin[0] if pin else "",
+                        "mobile": mob[0] if mob else "", "payment_method": "PREPAID" if prepaid else ("COD" if is_cod else ""),
+                        "amount": float(amt.group(1)) if amt and not prepaid else None, "product_id": None, "qty": None})
+            continue
         res.append({"name": body[0] if body else "", "address": "\n".join(body[1:]), "pincode": pin[0] if pin else "",
                     "mobile": mob[0] if mob else "", "payment_method": "PREPAID" if prepaid else ("COD" if is_cod else ""),
                     "amount": float(amt.group(1)) if amt and not prepaid else None, "product_id": None, "qty": None})
