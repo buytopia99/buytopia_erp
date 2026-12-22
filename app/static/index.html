@@ -1473,18 +1473,28 @@ async function loadTxn(){
   const inc=d.filter(r=>r.direction==='in'&&r.status==='done').reduce((a,r)=>a+r.amount,0),exp=d.filter(r=>r.direction==='out'&&r.status==='done').reduce((a,r)=>a+r.amount,0);
   fsum('fi',`${d.length} entries · income ${inr(inc)} · expense ${inr(exp)} · net ${inr(inc-exp)} (done only)`+more('fi',d.length,300));
   listTable('fi',[{h:'Code',f:r=>esc(r.txn_code)},{h:'Date',f:r=>esc(r.txn_date),s:r=>r.txn_date},{h:'Category',f:r=>esc(r.category||''),s:r=>r.category||''},{h:'Description',f:r=>esc(r.description||'')+(r.remark?`<br><span class="mut">${esc(r.remark)}</span>`:''),s:r=>r.description||''},
-   {h:'Amount',n:1,f:r=>`<b class="${r.signed_amount<0?'neg':'pos'}">${inr(r.signed_amount)}</b>`,s:r=>r.signed_amount},{h:'Status',f:r=>r.status==='pending'?`${tag('pending')} <button class="b o s" onclick="markDone(${r.txn_id})">Mark done</button>`:tag('done'),s:r=>r.status}],d,null,'ledger');
+   {h:'Amount',n:1,f:r=>`<b class="${r.signed_amount<0?'neg':'pos'}">${inr(r.signed_amount)}</b>`,s:r=>r.signed_amount},{h:'Status',f:r=>r.status==='pending'?`${tag('pending')} <button class="b o s" onclick="markDone(${r.txn_id})">Mark done</button>`:tag('done'),s:r=>r.status},
+   {h:'',f:r=>`<button class="b o s" onclick="txnForm(${r.txn_id})">Edit</button> <button class="b o s" onclick="delTxn(${r.txn_id})">Delete</button>`}],d,null,'ledger');
+  window._txns=Object.fromEntries(d.map(r=>[r.txn_id,r]));
 }
 async function markDone(id){await act(async()=>{await api('transactions/'+id,'PATCH',{status:'done'});toast('Marked done');loadTxn()})}
-function txnForm(){
-  modal(`<h2>New entry</h2><div class="row"><div><label>Type</label><select id="x_d"><option value="out">Expense (money out)</option><option value="in">Income (money in)</option></select></div>
-  <div><label>Amount *</label><input id="x_a" type="number" step="0.01"></div><div><label>Date</label><input id="x_t" type="date" value="${new Date().toISOString().slice(0,10)}"></div>
-  <div><label>Category</label><select id="x_c" data-new="category"><option value="">-</option>${window._cats.map(c=>`<option value="${c.category_id}">${esc(c.name)}</option>`).join('')}${NO('category')}</select></div>
-  <div><label>Status</label><select id="x_s"><option>done</option><option>pending</option></select></div></div>
-  <div class="row"><div><label>Description</label><input id="x_e"></div><div><label>Remark</label><input id="x_r"></div></div>
-  <div class="bar"><button class="b g" onclick="saveTxn()">Save</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
+function txnForm(id){
+  const t=id?window._txns[id]:null,lock=!!(t&&t.loan_id);
+  modal(`<h2>${t?'Edit entry '+esc(t.txn_code):'New entry'}</h2>${lock?'<p class="mut">This entry belongs to a loan, so its type and category stay fixed. You can change the amount, date, status and notes.</p>':''}
+  <div class="row"><div><label>Type</label><select id="x_d" ${lock?'disabled':''}><option value="out" ${t&&t.direction==='out'?'selected':''}>Expense (money out)</option><option value="in" ${t&&t.direction==='in'?'selected':''}>Income (money in)</option></select></div>
+  <div><label>Amount *</label><input id="x_a" type="number" step="0.01" value="${t?t.amount:''}"></div><div><label>Date</label><input id="x_t" type="date" value="${t?esc(String(t.txn_date).slice(0,10)):new Date().toISOString().slice(0,10)}"></div>
+  <div><label>Category</label><select id="x_c" data-new="category" ${lock?'disabled':''}><option value="">-</option>${window._cats.map(c=>`<option value="${c.category_id}" ${t&&t.category_id===c.category_id?'selected':''}>${esc(c.name)}</option>`).join('')}${lock?'':NO('category')}</select></div>
+  <div><label>Status</label><select id="x_s"><option ${t&&t.status==='done'?'selected':''}>done</option><option ${t&&t.status==='pending'?'selected':''}>pending</option></select></div></div>
+  <div class="row"><div><label>Description</label><input id="x_e" value="${t?esc(t.description||''):''}"></div><div><label>Remark</label><input id="x_r" value="${t?esc(t.remark||''):''}"></div></div>
+  <div class="bar"><button class="b g" onclick="saveTxn(${id||0})">Save</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
 }
-async function saveTxn(){await act(async()=>{await api('transactions','POST',{direction:val('x_d'),amount:val('x_a'),txn_date:val('x_t'),category_id:val('x_c'),status:val('x_s'),description:val('x_e'),remark:val('x_r')});closeModal();toast('Entry saved');route()})}
+async function saveTxn(id){await act(async()=>{const b={amount:val('x_a'),txn_date:val('x_t'),status:val('x_s'),description:val('x_e'),remark:val('x_r')};
+  if(!document.getElementById('x_d').disabled){b.direction=val('x_d');b.category_id=val('x_c')}
+  if(id)await api('transactions/'+id,'PATCH',b);else await api('transactions','POST',b);
+  closeModal();toast(id?'Entry updated':'Entry saved');route()})}
+async function delTxn(id){const t=window._txns[id];if(!t)return;
+  if(!confirm('Delete entry '+t.txn_code+' ('+(t.description||t.category||'')+', '+inr(t.amount)+')?\n\nThis cannot be undone.'+(t.loan_id?'\nIt belongs to a loan, so the loan balance changes too.':'')))return;
+  await act(async()=>{await api('transactions/'+id+'/delete','POST',{confirm:t.txn_code});toast('Entry deleted');loadTxn();if(typeof route==='function')route()})}
 
 /* ---------- Loans ---------- */
 VIEWS.loans=async v=>{

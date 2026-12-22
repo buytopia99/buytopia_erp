@@ -104,7 +104,7 @@ def to_num(v, default=0.0):
 
 # ====================== Dashboard ======================
 def loan_balances(db):
-    return rows(db, """
+    out = rows(db, """
         SELECT l.loan_id, l.loan_code, p.name AS party, l.direction, l.status, l.opened_on,
           COALESCE(SUM(CASE WHEN t.status='done' AND t.loan_role='disbursement' THEN t.amount END),0) AS disbursed,
           COALESCE(SUM(CASE WHEN t.status='done' AND t.loan_role='repayment' THEN t.amount END),0) AS repaid,
@@ -112,6 +112,9 @@ def loan_balances(db):
         FROM loan l JOIN loan_party p ON p.party_id=l.party_id
         LEFT JOIN txn t ON t.loan_id=l.loan_id
         GROUP BY l.loan_id ORDER BY l.loan_id""")
+    for l in out:      # fully repaid = closed, whatever was stored
+        l["status"] = "closed" if l["disbursed"] > 0 and l["disbursed"] - l["repaid"] <= 0 else "open"
+    return out
 
 
 @route("GET", "/api/dashboard")
@@ -1362,13 +1365,13 @@ def export_dispatch_xlsx(db, params, q, body):
         amount = int(amount) if amount == int(amount) else amount
         out_rows.append({
             "BARCODE NO": r["barcode"], "PHYSICAL WEIGHT": int(weight["w"]) if weight and weight["w"] and not weight["blank"] else "",
-            "REG": 0, "OTP": 0, "RECEIVER CITY": clean_addr(a.get("line3")) or clean_addr(a.get("city")), "RECEIVER PINCODE": a.get("pincode") or "", "RECEIVER NAME": c["name"],
+            "REG": 0, "OTP": 0, "RECEIVER CITY": clean_addr(a.get("line3")) or clean_addr(a.get("city")), "RECEIVER PINCODE": a.get("pincode") or "", "RECEIVER NAME": str(c["name"] or "").strip().upper(),
             "RECEIVER ADD LINE 1": clean_addr(a.get("line1")), "RECEIVER ADD LINE 2": post_office_so(a.get("line2")), "RECEIVER ADD LINE 3": clean_addr(a.get("line3")),
             "ACK": 0, "SENDER MOBILE NO": company["mobile"], "RECEIVER MOBILE NO": c["mobile"],
             "CODR/COD": "cod" if cod else "", "VALUE FOR CODR/COD": amount if cod else "",
             "SHAPE OF ARTICLE": "NROL", "LENGTH": mat["length_cm"] if mat else "", "BREADTH/DIAMETER": mat["width_cm"] if mat else "", "HEIGHT": mat["height_cm"] if mat else "",
             "PRIORITY FLAG": 0, "SENDER NAME": company["name"], "SENDER CITY": company["city"], "SENDER STATE/UT": company["state"],
-            "SENDER PINCODE": company["pincode"], "RECEIVER STATE/UT": a.get("state") or "", "RECEIVER ALT CONTACT": c["alt_mobile"] or "",
+            "SENDER PINCODE": company["pincode"], "RECEIVER STATE/UT": str(a.get("state") or "").strip().upper(), "RECEIVER ALT CONTACT": c["alt_mobile"] or "",
             "ALT ADDRESS FLAG": 0, "BULK REFERENCE": r["order_code"],
             "SENDER ADD LINE 1": clean_addr(company["address_line1"]), "SENDER ADD LINE 2": clean_addr(company["address_line2"]), "SENDER ADD LINE 3": clean_addr(company["address_line3"], "-"),
         })
@@ -1463,12 +1466,76 @@ def txn_create(db, params, q, body):
     return {"txn_id": tid, "txn_code": code}
 
 
+def _sync_loan_status(db, loan_id):
+    """A loan is closed when what was lent/borrowed has been fully repaid, open otherwise."""
+    if not loan_id:
+        return
+    bal = [b for b in loan_balances(db) if b["loan_id"] == loan_id]
+    if bal:
+        db.execute("UPDATE loan SET status=? WHERE loan_id=?", ("closed" if bal[0]["disbursed"] > 0 and bal[0]["disbursed"] - bal[0]["repaid"] <= 0 else "open", loan_id))
+
+
+def _sync_remittance(db, tid):
+    """Keep the courier payout record in step with the ledger entry (category payout + money in)."""
+    t = one(db, "SELECT t.*, c.name AS category FROM txn t LEFT JOIN category c ON c.category_id=t.category_id WHERE t.txn_id=?", (tid,))
+    rem = one(db, "SELECT remittance_id FROM courier_remittance WHERE txn_id=?", (tid,)) if t else None
+    is_payout = bool(t and t["category"] == "payout" and t["direction"] == "in")
+    if rem and not is_payout:
+        db.execute("DELETE FROM courier_remittance WHERE txn_id=?", (tid,))
+    elif rem:
+        db.execute("UPDATE courier_remittance SET received_on=?, amount=? WHERE txn_id=?", (t["txn_date"], t["amount"], tid))
+    elif is_payout:
+        db.execute("INSERT INTO courier_remittance (received_on, amount, remit_type, txn_id) VALUES (?,?,?,?)", (t["txn_date"], t["amount"], "cod", tid))
+
+
 @route("PATCH", r"/api/transactions/(?P<id>\d+)")
 def txn_update(db, params, q, body):
-    if body.get("status") not in ("done", "pending"):
+    """Mark done/pending, or edit the entry (date, type, amount, category, account, status, description, remark).
+    An entry that belongs to a loan keeps its type and category: only its amount, date, status and notes can change."""
+    tid = int(params["id"])
+    t = one(db, "SELECT * FROM txn WHERE txn_id=?", (tid,))
+    if not t:
+        raise ApiError("entry not found", 404)
+    if "status" in body and body["status"] not in ("done", "pending"):
         raise ApiError("status must be done or pending")
-    db.execute("UPDATE txn SET status=? WHERE txn_id=?", (body["status"], params["id"]))
+    if "direction" in body and body["direction"] not in ("in", "out"):
+        raise ApiError("direction must be 'in' or 'out'")
+    amount = to_num(body["amount"]) if "amount" in body else t["amount"]
+    if amount <= 0:
+        raise ApiError("amount must be greater than zero")
+    loan = t["loan_id"] is not None
+    direction = t["direction"] if loan else body.get("direction", t["direction"])
+    cat = t["category_id"] if loan else (body.get("category_id") or None) if "category_id" in body else t["category_id"]
+    if cat is not None and not one(db, "SELECT 1 AS x FROM category WHERE category_id=?", (cat,)):
+        raise ApiError("unknown category")
+    acc = body.get("account_id") or t["account_id"]
+    if not one(db, "SELECT 1 AS x FROM account WHERE account_id=?", (acc,)):
+        raise ApiError("unknown account")
+    def keep(key):
+        v = body.get(key, t[key]) if key in body else t[key]
+        v = str(v).strip() if v is not None else None
+        return v or None
+    day = (body.get("txn_date") or t["txn_date"]) if "txn_date" in body else t["txn_date"]
+    db.execute("""UPDATE txn SET txn_date=?, direction=?, amount=?, category_id=?, account_id=?, status=?, description=?, remark=? WHERE txn_id=?""",
+               (day, direction, amount, cat, acc, body.get("status", t["status"]), keep("description"), keep("remark"), tid))
+    _sync_remittance(db, tid)
+    _sync_loan_status(db, t["loan_id"])
     return {"ok": True}
+
+
+@route("POST", r"/api/transactions/(?P<id>\d+)/delete")
+def txn_delete(db, params, q, body):
+    """Permanently remove a ledger entry (and its courier payout record). A loan entry is removed from the loan too."""
+    tid = int(params["id"])
+    t = one(db, "SELECT * FROM txn WHERE txn_id=?", (tid,))
+    if not t:
+        raise ApiError("entry not found", 404)
+    if body.get("confirm") != t["txn_code"]:
+        raise ApiError("confirmation does not match the entry code")
+    db.execute("DELETE FROM courier_remittance WHERE txn_id=?", (tid,))
+    db.execute("DELETE FROM txn WHERE txn_id=?", (tid,))
+    _sync_loan_status(db, t["loan_id"])
+    return {"deleted": t["txn_code"]}
 
 
 # ====================== Loans ======================
