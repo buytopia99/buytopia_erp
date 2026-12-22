@@ -1267,16 +1267,21 @@ def export_courier(db, params, q, body):
         line = {
             "SERIAL NUMBER": i, "BARCODE NO": r["barcode"], "PHYSICAL WEIGHT": r["weight_g"] or "", "REG": "FALSE", "OTP": "FALSE",
             "RECEIVER CITY": r["city"] or "", "RECEIVER PINCODE": r["pincode"] or "", "RECEIVER NAME": r["name"],
-            "RECEIVER ADD LINE 1": (r["line1"] or "").replace("\n", " "), "RECEIVER ADD LINE 2": r["line2"] or "", "RECEIVER ADD LINE 3": r["line3"] or "",
+            "RECEIVER ADD LINE 1": clean_addr(r["line1"]), "RECEIVER ADD LINE 2": clean_addr(r["line2"]), "RECEIVER ADD LINE 3": clean_addr(r["line3"]),
             "ACK": "FALSE", "SENDER MOBILE NO": company["mobile"], "RECEIVER MOBILE NO": r["mobile"],
             "CODR/COD": "COD" if cod else "", "VALUE FOR CODR/COD": r["amount"] if cod else "", "DECLARED VALUE": r["amount"],
             "SHAPE OF ARTICLE": "NROL", "LENGTH": r["length_cm"] or "", "BREADTH/DIAMETER": r["breadth_cm"] or "", "HEIGHT": r["height_cm"] or "",
             "PRIORITY FLAG": "FALSE", "SENDER NAME": company["name"], "SENDER CITY": company["city"], "SENDER STATE/UT": company["state"],
             "SENDER PINCODE": company["pincode"], "RECEIVER STATE/UT": r["state"] or "", "ALT ADDRESS FLAG": "FALSE", "BULK REFERENCE": r["order_code"],
-            "SENDER ADD LINE 1": company["address_line1"], "SENDER ADD LINE 2": company["address_line2"], "SENDER ADD LINE 3": company["address_line3"],
+            "SENDER ADD LINE 1": clean_addr(company["address_line1"]), "SENDER ADD LINE 2": clean_addr(company["address_line2"]), "SENDER ADD LINE 3": clean_addr(company["address_line3"]),
         }
         w.writerow([line.get(h, "") for h in COURIER_HEADERS])
     return Raw(out.getvalue().encode("utf-8"), "text/csv", "courier_export.csv")
+
+
+def clean_addr(text):
+    """India Post sheet: letters, digits and single spaces only (commas, dots, slashes etc. become spaces)."""
+    return re.sub(r" +", " ", re.sub(r"[^A-Za-z0-9 ]", " ", str(text or "").replace("\n", " "))).strip()
 
 
 def make_xlsx(table, sheet="Sheet1", text_cols=()):
@@ -1352,14 +1357,14 @@ def export_dispatch_xlsx(db, params, q, body):
         out_rows.append({
             "BARCODE NO": r["barcode"], "PHYSICAL WEIGHT": int(weight["w"]) if weight and weight["w"] and not weight["blank"] else "",
             "REG": "FALSE", "OTP": "FALSE", "RECEIVER CITY": a.get("city") or "", "RECEIVER PINCODE": a.get("pincode") or "", "RECEIVER NAME": c["name"],
-            "RECEIVER ADD LINE 1": (a.get("line1") or "").replace("\n", " "), "RECEIVER ADD LINE 2": a.get("line2") or "", "RECEIVER ADD LINE 3": a.get("line3") or "",
+            "RECEIVER ADD LINE 1": clean_addr(a.get("line1")), "RECEIVER ADD LINE 2": clean_addr(a.get("line2")), "RECEIVER ADD LINE 3": clean_addr(a.get("line3")),
             "ACK": "FALSE", "SENDER MOBILE NO": company["mobile"], "RECEIVER MOBILE NO": c["mobile"],
             "CODR/COD": "COD" if cod else "", "VALUE FOR CODR/COD": amount if cod else "", "DECLARED VALUE": amount,
             "SHAPE OF ARTICLE": "NROL", "LENGTH": mat["length_cm"] if mat else "", "BREADTH/DIAMETER": mat["width_cm"] if mat else "", "HEIGHT": mat["height_cm"] if mat else "",
             "PRIORITY FLAG": "FALSE", "SENDER NAME": company["name"], "SENDER CITY": company["city"], "SENDER STATE/UT": company["state"],
             "SENDER PINCODE": company["pincode"], "RECEIVER STATE/UT": a.get("state") or "", "RECEIVER ALT CONTACT": c["alt_mobile"] or "",
             "ALT ADDRESS FLAG": "FALSE", "BULK REFERENCE": r["order_code"],
-            "SENDER ADD LINE 1": company["address_line1"], "SENDER ADD LINE 2": company["address_line2"], "SENDER ADD LINE 3": company["address_line3"],
+            "SENDER ADD LINE 1": clean_addr(company["address_line1"]), "SENDER ADD LINE 2": clean_addr(company["address_line2"]), "SENDER ADD LINE 3": clean_addr(company["address_line3"]),
         })
     if missing:
         raise ApiError("these orders have no tracking ID yet: " + ", ".join(missing))
@@ -1601,18 +1606,14 @@ def gemini_models():
 
 
 def split_address(text, n=3):
-    """One address text (lines or comma separated) -> up to 3 lines, keeping the order and spreading the parts evenly."""
+    """One address text (lines or comma separated) -> 3 lines: basic address, post office, district (the last two parts)."""
     parts = [x.strip(" ,") for x in re.split(r"[\r\n]+", str(text or "")) if x.strip(" ,")]
     if len(parts) < 2:
         parts = [x.strip() for x in str(text or "").replace("\n", ",").split(",") if x.strip()]
-    if len(parts) <= n:
+    if len(parts) < n:
         return parts + [""] * (n - len(parts))
-    size, extra, out, i = len(parts) // n, len(parts) % n, [], 0
-    for k in range(n):
-        take = size + (1 if k < extra else 0)
-        out.append(", ".join(parts[i:i + take]))
-        i += take
-    return out
+    # basic address first, then post office, then district (the last two parts)
+    return [", ".join(parts[:-2]), parts[-2], parts[-1]]
 
 
 def address_lines(r):
@@ -1635,8 +1636,8 @@ def parse_with_gemini(text, products):
     plist = "\n".join(f"{p['product_id']} = {p['name']}" for p in products)
     prompt = ("Extract one record per customer from the order messages below (they may be copied from WhatsApp; ignore timestamps, "
               "sender names and chat noise; a customer is usually separated by a blank line but may not be).\n"
-              "Fields: name; the address split over three lines exactly as the customer wrote it: address1 (house name/number, street), address2 (area, landmark, town), "
-              "address3 (post office, district, state); put everything except name, PIN, mobile and payment into these three, keep the written order, leave a line empty if there is nothing for it; "
+              "Fields: name; the address split over three lines: address1 = the basic address (house name/number, street, area, landmark), address2 = the post office name only, "
+              "address3 = the district name only; do not put the state, PIN, name, mobile or payment in them, use the customer's own words, leave a line empty if it is not written; "
               "city (the post office / city / town name only if it is clearly written as such, else empty); state (only if the state name is written, else empty); "
               "pincode (6 digits, as text); mobile (10-digit Indian mobile, digits only, no +91 or 0); "
               "payment_method: COD only if the message says COD / cash on delivery; PREPAID only if it says prepaid / paid / gpay / already paid; otherwise null (do NOT assume); "

@@ -541,9 +541,9 @@ function renderPaste(engine,note){
     <div class="f2"><label>Product</label><select data-new="product" onchange="pasteProduct(${i},this.value)"><option value=""></option>${pr.map(p=>`<option value="${p.product_id}" ${p.product_id===r.product_id?'selected':''}>${esc(p.name)}</option>`).join('')}${NO('product')}</select></div>
     <div><label>Qty</label><input id="pqty${i}" type="number" min="1" value="${r.qty??''}" oninput="pasteQty(${i},this.value)"></div>
     <div><label>Amount ₹</label><input id="pam${i}" type="number" step="0.01" value="${r.amount??''}" placeholder="${price(r)}" oninput="pasteAmt(${i},this.value)"></div>
-    <div class="f2"><label>Address 1</label><input value="${esc(r.address)}" onchange="PASTE[${i}].address=this.value"></div>
-    <div class="f2"><label>Address 2</label><input value="${esc(r.address2||'')}" onchange="PASTE[${i}].address2=this.value"></div>
-    <div class="f2"><label>Address 3</label><input value="${esc(r.address3||'')}" onchange="PASTE[${i}].address3=this.value"></div>
+    <div class="f2"><label>Address 1 (basic address)</label><input value="${esc(r.address)}" onchange="PASTE[${i}].address=this.value"></div>
+    <div class="f2"><label>Address 2 (post office)</label><input value="${esc(r.address2||'')}" onchange="PASTE[${i}].address2=this.value"></div>
+    <div class="f2"><label>Address 3 (district)</label><input value="${esc(r.address3||'')}" onchange="PASTE[${i}].address3=this.value"></div>
     <div class="f2"><label>City / post office</label><input value="${esc(r.city||'')}" onchange="PASTE[${i}].city=this.value"></div>
     <div><label>State</label><input value="${esc(r.state||'')}" onchange="PASTE[${i}].state=this.value"></div>
     <div><label>PIN code</label><input value="${esc(r.pincode)}" onchange="PASTE[${i}].pincode=this.value"></div>
@@ -571,7 +571,7 @@ async function savePaste(){
 /* ---------- Bulk import: CSV / Excel ---------- */
 const IMPORT_COLS=[
  ['Customer Name','required','Full name'],['Mobile','required','10-digit mobile (+91 or 0 is removed)'],['Alternate Mobile','optional',''],
- ['Address 1','required','House name / number, street'],['Address 2','optional','Area, landmark'],['Address 3','optional','Post office, district'],['City','optional','City / district'],['Pincode','required','6 digits'],['State','optional','Left blank if empty'],
+ ['Address 1','required','Basic address: house, street, area'],['Address 2','optional','Post office'],['Address 3','optional','District'],['City','optional','City / district'],['Pincode','required','6 digits'],['State','optional','Left blank if empty'],
  ['Product','required','Exact product name or product code'],['Qty','required','Blank = you must fill it in the review'],['Payment','required','COD or PREPAID (blank = you must choose it in the review)'],
  ['Amount','optional','Total for the line; empty = selling price × qty'],['Parcel Type','optional','Business Parcel or Speed Post'],['Notes','optional','']];
 const HEADER_ALIAS={name:'name',customername:'name',customer:'name',mobile:'mobile',mobilenumber:'mobile',phone:'mobile',alternatemobile:'alt_mobile',altmobile:'alt_mobile',alternatephone:'alt_mobile',
@@ -704,7 +704,7 @@ async function readImport(){
 /* ---------- Bulk import: customers, products, purchases ---------- */
 const IMPORTS={
  customers:{title:'customers',file:'customers',check:'customers/check',save:'customers/bulk',
-  cols:[['Customer Name','required','Full name'],['Mobile','required','10-digit mobile; existing mobiles are skipped, not duplicated'],['Alternate Mobile','optional',''],['Address 1','optional','House name / number, street'],['Address 2','optional','Area, landmark'],['Address 3','optional','Post office, district'],['City','optional',''],['Pincode','optional','6 digits'],['State','optional','']],
+  cols:[['Customer Name','required','Full name'],['Mobile','required','10-digit mobile; existing mobiles are skipped, not duplicated'],['Alternate Mobile','optional',''],['Address 1','optional','Basic address: house, street, area'],['Address 2','optional','Post office'],['Address 3','optional','District'],['City','optional',''],['Pincode','optional','6 digits'],['State','optional','']],
   alias:{name:'name',customername:'name',customer:'name',mobile:'mobile',mobilenumber:'mobile',phone:'mobile',alternatemobile:'alt_mobile',altmobile:'alt_mobile',address:'address',address1:'address',addressline1:'address',address2:'address2',addressline2:'address2',address3:'address3',addressline3:'address3',city:'city',district:'city',pincode:'pincode',pin:'pincode',state:'state'},
   sample:()=>[['Customer Name','Mobile','Alternate Mobile','Address 1','Address 2','Address 3','City','Pincode','State'],['Anil Kumar','9876543210','','Sree Nivas','Temple Road','','Perinthalmanna','679322','Kerala'],['Fathima Rasheed','8606123456','9447001122','Kunnath House','Edappal','','Edappal','679576','Kerala']],
   review:[{h:'Name',f:r=>esc(r.name)},{h:'Mobile',f:r=>esc(r.mobile)},{h:'Address',f:r=>esc([r.address,r.address2,r.address3,r.city,r.pincode].filter(Boolean).join(', '))}],
@@ -952,7 +952,23 @@ table{width:100%;border-collapse:collapse;font-size:10.5px}th,td{border:1px soli
 .ins{display:flex;align-items:center;gap:6px;padding:5px 8px}.ins .tx{flex:1;font-size:7px;line-height:1.35}.ins .tx b{font-size:8px}
 .ins img.c{height:34px}.ins img.f{height:34px}
 .ty{background:#000;color:#fff;text-align:center;font-weight:bold;font-size:9px;padding:5px}
-@media print{body{background:#fff}.bar{display:none}.lb{margin:0;border:2px solid #000}}`;
+@media print{body{background:#fff}.bar{display:none}.lb{margin:0;border:2px solid #000}}
+.m46{display:block}.ma4{display:none}
+body.a4 .m46{display:none}body.a4 .ma4{display:block}
+.sheet{display:grid;grid-template-columns:105mm 105mm;grid-template-rows:148.5mm 148.5mm;width:210mm;height:297mm;margin:10px auto;background:#fff;page-break-after:always;break-after:page;overflow:hidden}
+.sheet:last-child{page-break-after:auto;break-after:auto}
+.cell{width:105mm;height:148.5mm;position:relative;overflow:hidden}
+.cell .lb{position:absolute;left:3mm;top:0;margin:0;transform-origin:0 0;transform:scale(.9744);page-break-after:auto;break-after:auto}
+@media print{.sheet{margin:0}}`;
+function labelDoc(d,base,pid,markAfter){
+  const L=d.orders.map(o=>labelHTML(o,d.company,base));
+  let sheets='';for(let i=0;i<L.length;i+=4)sheets+=`<div class="sheet">${L.slice(i,i+4).map(x=>`<div class="cell">${x}</div>`).join('')}</div>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>BUYTOPIA labels</title><style>${LABEL_CSS}</style><style id="pg">@page{size:A4 portrait;margin:0}</style></head><body class="a4">
+   <div class="bar"><button onclick="print()">Print / Save as PDF</button>${markAfter?`<button onclick="opener.markPrinted(${JSON.stringify(pid)},window)" style="background:#fff">Mark as label printed</button>`:''}
+    <button id="mode" style="background:#fff" onclick="const a=document.body.classList.toggle('a4');document.getElementById('pg').textContent=a?'@page{size:A4 portrait;margin:0}':'@page{size:4in 6in;margin:0}';this.textContent=a?'Layout: A4, 4 per sheet (2×2). Click for single 4×6':'Layout: single 4×6. Click for A4 2×2'">Layout: A4, 4 per sheet (2×2). Click for single 4×6</button>
+    <span>${L.length} label(s). In the print window set Paper: A4, Margins: None, Scale: 100%.${markAfter?' After printing you will be asked to confirm.':''}</span></div>
+   <div class="m46">${L.join('')}</div><div class="ma4">${sheets}</div></body></html>`;
+}
 function labelHTML(o,co,base){
   const money=n=>(+n).toFixed(2);
   const total=o.lines.reduce((t,l)=>t+l.amount,0);
@@ -987,9 +1003,7 @@ async function printLabels(orderId){
     if(!d.orders.length){w.close();toast('No orders to print for this selection',true);return}
     const base=location.origin;
     w.document.open();
-    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>BUYTOPIA labels</title><style>${LABEL_CSS}</style></head><body>
-     <div class="bar"><button onclick="print()">Print / Save as PDF</button><span>${d.orders.length} label(s), 4×6 in. In the print window set Margins: None and Scale: 100%.</span></div>
-     ${d.orders.map(o=>labelHTML(o,d.company,base)).join('')}</body></html>`);
+    w.document.write(labelDoc(d,base,[],false));
     w.document.close();
   }catch(e){w.close();toast(e.message,true)}
 }
@@ -1194,9 +1208,7 @@ async function openLabels(ids,markAfter){
     if(!d.orders.length){w.close();toast('No orders found',true);return}
     const base=location.origin,pid=d.orders.map(o=>o.order_id);
     w.document.open();
-    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>BUYTOPIA labels</title><style>${LABEL_CSS}</style></head><body>
-     <div class="bar"><button onclick="print()">Print / Save as PDF</button>${markAfter?`<button onclick="opener.markPrinted(${JSON.stringify(pid)},window)" style="background:#fff">Mark as label printed</button>`:''}<span>${d.orders.length} label(s), 4×6 in. In the print window set Margins: None and Scale: 100%.${markAfter?' After printing you will be asked to confirm.':''}</span></div>
-     ${d.orders.map(o=>labelHTML(o,d.company,base)).join('')}</body></html>`);
+    w.document.write(labelDoc(d,base,pid,markAfter));
     w.document.close();
     if(markAfter)w.addEventListener('afterprint',()=>setTimeout(()=>{if(!w.closed&&w.confirm('Did the '+pid.length+' label(s) print correctly?\n\nOK = mark them as "label printed"\nCancel = leave them as they are'))markPrinted(pid,w)},300));
   }catch(e){w.close();toast(e.message,true)}
