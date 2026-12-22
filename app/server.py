@@ -1365,14 +1365,14 @@ def export_dispatch_xlsx(db, params, q, body):
         amount = int(amount) if amount == int(amount) else amount
         out_rows.append({
             "BARCODE NO": r["barcode"], "PHYSICAL WEIGHT": int(weight["w"]) if weight and weight["w"] and not weight["blank"] else "",
-            "REG": 0, "OTP": 0, "RECEIVER CITY": clean_addr(a.get("line3")) or clean_addr(a.get("city")), "RECEIVER PINCODE": a.get("pincode") or "", "RECEIVER NAME": str(c["name"] or "").strip().upper(),
+            "REG": "FALSE", "OTP": "FALSE", "RECEIVER CITY": clean_addr(a.get("line3")) or clean_addr(a.get("city")), "RECEIVER PINCODE": a.get("pincode") or "", "RECEIVER NAME": str(c["name"] or "").strip().upper(),
             "RECEIVER ADD LINE 1": clean_addr(a.get("line1")), "RECEIVER ADD LINE 2": post_office_so(a.get("line2")), "RECEIVER ADD LINE 3": clean_addr(a.get("line3")),
-            "ACK": 0, "SENDER MOBILE NO": company["mobile"], "RECEIVER MOBILE NO": c["mobile"],
+            "ACK": "FALSE", "SENDER MOBILE NO": company["mobile"], "RECEIVER MOBILE NO": c["mobile"],
             "CODR/COD": "cod" if cod else "", "VALUE FOR CODR/COD": amount if cod else "",
             "SHAPE OF ARTICLE": "NROL", "LENGTH": mat["length_cm"] if mat else "", "BREADTH/DIAMETER": mat["width_cm"] if mat else "", "HEIGHT": mat["height_cm"] if mat else "",
-            "PRIORITY FLAG": 0, "SENDER NAME": company["name"], "SENDER CITY": company["city"], "SENDER STATE/UT": company["state"],
+            "PRIORITY FLAG": "FALSE", "SENDER NAME": company["name"], "SENDER CITY": company["city"], "SENDER STATE/UT": company["state"],
             "SENDER PINCODE": company["pincode"], "RECEIVER STATE/UT": str(a.get("state") or "").strip().upper(), "RECEIVER ALT CONTACT": c["alt_mobile"] or "",
-            "ALT ADDRESS FLAG": 0, "BULK REFERENCE": r["order_code"],
+            "ALT ADDRESS FLAG": "FALSE", "BULK REFERENCE": r["order_code"],
             "SENDER ADD LINE 1": clean_addr(company["address_line1"]), "SENDER ADD LINE 2": clean_addr(company["address_line2"]), "SENDER ADD LINE 3": clean_addr(company["address_line3"], "-"),
         })
     if missing:
