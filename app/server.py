@@ -1280,8 +1280,8 @@ def export_courier(db, params, q, body):
 
 
 def clean_addr(text):
-    """India Post sheet: letters, digits and single spaces only (commas, dots, slashes etc. become spaces)."""
-    return re.sub(r" +", " ", re.sub(r"[^A-Za-z0-9 ]", " ", str(text or "").replace("\n", " "))).strip()
+    """India Post sheet: UPPERCASE letters, digits and single spaces only (commas, dots, slashes etc. become spaces)."""
+    return re.sub(r" +", " ", re.sub(r"[^A-Za-z0-9 ]", " ", str(text or "").replace("\n", " "))).strip().upper()
 
 
 def make_xlsx(table, sheet="Sheet1", text_cols=()):
@@ -1606,14 +1606,14 @@ def gemini_models():
 
 
 def split_address(text, n=3):
-    """One address text (lines or comma separated) -> 3 lines: basic address, post office, district (the last two parts)."""
+    """One address text (lines or comma separated) -> 3 short lines: house name, post office, district."""
     parts = [x.strip(" ,") for x in re.split(r"[\r\n]+", str(text or "")) if x.strip(" ,")]
     if len(parts) < 2:
         parts = [x.strip() for x in str(text or "").replace("\n", ",").split(",") if x.strip()]
     if len(parts) < n:
         return parts + [""] * (n - len(parts))
-    # basic address first, then post office, then district (the last two parts)
-    return [", ".join(parts[:-2]), parts[-2], parts[-1]]
+    # short address: house name (first part), post office and district (the last two parts); street/landmark parts are dropped
+    return [parts[0].split(",")[0].strip(), parts[-2], parts[-1]]
 
 
 def address_lines(r):
@@ -1636,8 +1636,8 @@ def parse_with_gemini(text, products):
     plist = "\n".join(f"{p['product_id']} = {p['name']}" for p in products)
     prompt = ("Extract one record per customer from the order messages below (they may be copied from WhatsApp; ignore timestamps, "
               "sender names and chat noise; a customer is usually separated by a blank line but may not be).\n"
-              "Fields: name; the address split over three lines: address1 = the basic address (house name/number, street, area, landmark), address2 = the post office name only, "
-              "address3 = the district name only; do not put the state, PIN, name, mobile or payment in them, use the customer's own words, leave a line empty if it is not written; "
+              "Fields: name; the address as THREE SHORT lines only: address1 = the house name (or house number / shop or building name) only, no street, area or landmark; address2 = the post office name only; "
+              "address3 = the district name only; leave everything else out (state, PIN, name, mobile, payment, street, landmark), use the customer's own words, leave a line empty if it is not written; "
               "city (the post office / city / town name only if it is clearly written as such, else empty); state (only if the state name is written, else empty); "
               "pincode (6 digits, as text); mobile (10-digit Indian mobile, digits only, no +91 or 0); "
               "payment_method: COD only if the message says COD / cash on delivery; PREPAID only if it says prepaid / paid / gpay / already paid; otherwise null (do NOT assume); "
