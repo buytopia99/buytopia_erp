@@ -55,7 +55,10 @@ label{display:block;font-size:12px;color:var(--mut);margin-bottom:3px}
 .row{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin-bottom:12px}
 .bar{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}.bar input,.bar select{width:auto;min-width:160px}
 .tag{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:600;background:#e8ecf5;color:var(--navy)}
-.tag.in_dispatch{background:#ece1f7;color:#5a2d91}.tag.label_printed{background:#d6eef2;color:#0e5b6b}.tag.new{background:#fdf1d3;color:#8a6410}input.trk::placeholder,#s_b::placeholder{color:#c3c8d2;opacity:1}.scan2{display:grid;grid-template-columns:1fr 1fr;gap:14px}.scan2 input{font-size:18px;padding:12px}.scanmsg{margin-top:10px;min-height:44px}.scanmsg>div{padding:10px 14px;border-radius:8px;font-size:15px}.scanmsg .ok{background:#d9f1e6;color:#1f6b48}.scanmsg .warn{background:#fbe0dc;color:#9b2a1c;font-weight:600}.scanmsg .info{background:#e6eefb;color:#1E3A6E}@media(max-width:700px){.scan2{grid-template-columns:1fr}}.selbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#fff7e0;border:1px solid #C9A95C;padding:8px 12px;border-radius:8px;margin:8px 0}.tag.packed,.tag.dispatched{background:#dde8fb;color:#1E3A6E}
+.tag.in_dispatch{background:#ece1f7;color:#5a2d91}.tag.label_printed{background:#d6eef2;color:#0e5b6b}.tag.new{background:#fdf1d3;color:#8a6410}input.trk::placeholder,#s_b::placeholder{color:#c3c8d2;opacity:1}.scan2{display:grid;grid-template-columns:1fr 1fr;gap:14px}.scan2 input{font-size:18px;padding:12px}.scanmsg{margin-top:10px;min-height:44px}.scanmsg>div{padding:10px 14px;border-radius:8px;font-size:15px}.scanmsg .ok{background:#d9f1e6;color:#1f6b48}.scanmsg .warn{background:#fbe0dc;color:#9b2a1c;font-weight:600}.scanmsg .info{background:#e6eefb;color:#1E3A6E}@media(max-width:700px){.scan2{grid-template-columns:1fr}}.kebab{background:none;border:1px solid transparent;border-radius:6px;font-size:20px;line-height:1;padding:2px 9px;cursor:pointer;color:#1E3A6E}.kebab:hover{background:#eef1f6;border-color:#d9deea}
+.kmenu{position:fixed;z-index:200;background:#fff;border:1px solid #d9deea;border-radius:8px;box-shadow:0 6px 24px rgba(30,58,110,.18);min-width:150px;padding:4px}
+.kmenu button{display:block;width:100%;text-align:left;border:0;background:none;padding:9px 12px;cursor:pointer;font-size:14px;color:#1E3A6E;border-radius:6px}.kmenu button:hover{background:#eef1f6}.kmenu button.red{color:#b3261e}
+.selbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#fff7e0;border:1px solid #C9A95C;padding:8px 12px;border-radius:8px;margin:8px 0}.tag.packed,.tag.dispatched{background:#dde8fb;color:#1E3A6E}
 .tag.delivered,.tag.done,.tag.closed,.tag.Delivered{background:#d9f1e6;color:var(--ok)}
 .tag.returned,.tag.cancelled,.tag.pending,.tag.NotDelivered{background:#fbe0dc;color:var(--bad)}
 .mut{color:var(--mut)}.pos{color:var(--ok)}.neg{color:var(--bad)}
@@ -231,7 +234,7 @@ function plain(h){const d=document.createElement('div');d.innerHTML=h;return d.t
 function listTable(id,cols,data,rowAttr,name,select){
   LIST[id]={cols,data,rowAttr,name:name||id,sort:null,select};renderList(id);
 }
-const SEL={so:new Set(),dq:new Set()};
+const SEL={so:new Set(),dq:new Set(),sr:new Set()};
 function selAll(id,on){const L=LIST[id],S=L.select;L.data.forEach(r=>on?S.set.add(S.key(r)):S.set.delete(S.key(r)));renderList(id);S.after&&S.after()}
 function selOne(id,k,on){const S=LIST[id].select;on?S.set.add(k):S.set.delete(k);renderList(id);S.after&&S.after()}
 function sortList(id,i){const L=LIST[id];L.sort=L.sort&&L.sort.i===i?{i,dir:-L.sort.dir}:{i,dir:1};renderList(id)}
@@ -247,13 +250,25 @@ function renderList(id){
    d.map(r=>`<tr ${L.rowAttr?L.rowAttr(r):''}>${S?`<td onclick="event.stopPropagation()"><input type="checkbox" style="width:auto" ${S.set.has(S.key(r))?'checked':''} onchange="selOne('${id}',${JSON.stringify(S.key(r)).replace(/"/g,'&quot;')},this.checked)"></td>`:''}${L.cols.map(c=>`<td class="${c.n?'n':''}">${c.f(r)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
    <p style="margin:10px 0 0"><button class="b o s" onclick="exportList('${id}')">Download CSV</button></p>`;
 }
-function exportList(id){
-  const L=LIST[id];const cols=L.cols.filter(c=>c.h);
+function exportList(id,onlySel){
+  const L=LIST[id];const cols=L.cols.filter(c=>c.h);const rowsOut=onlySel&&L.select?L.data.filter(r=>L.select.set.has(L.select.key(r))):L.data;
   const esc2=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
-  const lines=[cols.map(c=>esc2(plain(c.h))).join(',')].concat(L.data.map(r=>cols.map(c=>esc2(c.x?c.x(r):plain(String(c.f(r))))).join(',')));
+  const lines=[cols.map(c=>esc2(plain(c.h))).join(',')].concat(rowsOut.map(r=>cols.map(c=>esc2(c.x?c.x(r):plain(String(c.f(r))))).join(',')));
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/csv'}));
   a.download=L.name+'_'+todayStr()+'.csv';a.click();
 }
+/* ---------- three-dot row menu ---------- */
+const _KM={};
+function kmenu(ev,key){
+  ev.stopPropagation();closeK();
+  const b=ev.currentTarget,r=b.getBoundingClientRect(),m=document.createElement('div');m.className='kmenu';
+  m.innerHTML=(_KM[key]||[]).map(([l,js,cls])=>`<button class="${cls||''}" onclick="closeK();${js}">${l}</button>`).join('');
+  document.body.appendChild(m);const w=m.offsetWidth,h=m.offsetHeight;
+  m.style.left=Math.max(8,r.right-w)+'px';m.style.top=(r.bottom+h+8>innerHeight?Math.max(8,r.top-h-4):r.bottom+4)+'px';
+}
+function closeK(){document.querySelectorAll('.kmenu').forEach(x=>x.remove())}
+document.addEventListener('click',closeK);window.addEventListener('scroll',closeK,true);
+const kebab=(key,items)=>{_KM[key]=items;return `<button class="kebab" title="Actions" aria-label="Actions" onclick="kmenu(event,'${key}')">⋮</button>`};
 const optsFrom=(arr,k,l,all)=>[['',all]].concat(arr.map(x=>[x[k],x[l]]));
 
 /* ---------- Dashboard ---------- */
@@ -316,7 +331,7 @@ function salesTab(t){
     $('#stab').innerHTML=fbar('sr',[
       {k:'q',label:'Search',ph:'return code, customer, order',w:'220px'},{k:'from',label:'From',type:'date'},{k:'to',label:'To',type:'date'},
       {k:'product_id',label:'Product',type:'select',opts:prod},
-      {k:'linked',label:'Linked to order',type:'select',opts:[['','Any'],['1','Linked'],['0','Not linked']]}],loadReturns,true)+'<div id="sr"></div>';
+      {k:'linked',label:'Linked to order',type:'select',opts:[['','Any'],['1','Linked'],['0','Not linked']]}],loadReturns,true)+'<div class="bar" style="margin:0 0 8px"><button class="b g s" onclick="retForm()">+ Add return</button></div><div id="sr_bar"></div><div id="sr"></div>';
     loadReturns();
   }
 }
@@ -334,7 +349,7 @@ async function loadOrders(){
 }
 function salesSelBar(){
   const n=SEL.so.size,h=document.getElementById('so_bar');if(!h)return;
-  h.innerHTML=n?`<div class="selbar"><b>${n} selected</b><button class="b s" onclick="bulkDispatch()">Add to dispatch</button><button class="b s" style="background:#b3261e;color:#fff" onclick="bulkDeleteForm()">Delete…</button><button class="b o s" onclick="SEL.so.clear();loadOrders()">Clear selection</button></div>`:'';
+  h.innerHTML=n?`<div class="selbar"><b>${n} selected</b><button class="b s" onclick="bulkDispatch()">Add to dispatch</button><button class="b o s" onclick="waDispatch(LIST.so.data.filter(r=>SEL.so.has(r.order_id)))">WhatsApp tracking (selected)</button><button class="b s" style="background:#b3261e;color:#fff" onclick="bulkDeleteForm()">Delete…</button><button class="b o s" onclick="SEL.so.clear();loadOrders()">Clear selection</button></div>`:'';
 }
 async function bulkDispatch(){
   await act(async()=>{
@@ -357,21 +372,67 @@ async function bulkDeleteDo(){
   });
 }
 async function loadReturns(){
-  const data=await api('returns?'+fqs('sr'));
+  const data=await api('returns?'+fqs('sr'));window._rets=data;
+  const have=new Set(data.map(r=>r.return_id));[...SEL.sr].forEach(i=>have.has(i)||SEL.sr.delete(i));
   fsum('sr',`${data.length} returns · reversed ${inr(data.reduce((a,r)=>a+r.return_amount,0))} · return cost ${inr(data.reduce((a,r)=>a+r.return_cost,0))}`);
   listTable('sr',[{h:'Code',f:r=>esc(r.return_code)},{h:'Date',f:r=>fmt(r.returned_at),s:r=>r.returned_at},{h:'Customer',f:r=>esc(r.customer||'')},{h:'Product',f:r=>esc(r.product)},
    {h:'Qty',n:1,f:r=>r.qty,s:r=>r.qty},{h:'Amount',n:1,f:r=>inr(r.return_amount),s:r=>r.return_amount},{h:'Return cost',n:1,f:r=>inr(r.return_cost),s:r=>r.return_cost},
-   {h:'Order',f:r=>r.order_id?`<a href="#" onclick="orderDetail(${r.order_id});return false">${esc(r.order_code)}</a>`:'<span class="mut">not linked</span>',s:r=>r.order_code||''}],data,null,'returns');
+   {h:'Order',f:r=>r.order_id?`<a href="#" onclick="orderDetail(${r.order_id});return false">${esc(r.order_code)}</a>`:'<span class="mut">not linked</span>',s:r=>r.order_code||''},
+   {h:'',f:r=>(r.order_id?`<button class="b o s" onclick="printReturnBills([${r.return_id}])">Return bill</button> `:'<span class="mut" title="Link the return to an order to print its bill">no bill</span> ')+`<button class="b o s" onclick="retForm(${r.return_id})">Edit</button> <button class="b s" style="background:#b3261e;color:#fff" onclick="retDelForm([${r.return_id}])">Delete</button>`}],data,null,'returns',{set:SEL.sr,key:r=>r.return_id,after:retSelBar});
+  retSelBar();
+}
+function retSelBar(){
+  const h=document.getElementById('sr_bar');if(!h)return;const n=SEL.sr.size;
+  h.innerHTML=`<div class="selbar">${n?`<b>${n} selected</b><button class="b s" onclick="printReturnBills([...SEL.sr])">Print return bills (selected)</button><button class="b g s" onclick="exportList('sr',true)">Download selected (CSV)</button><button class="b s" style="background:#b3261e;color:#fff" onclick="retDelForm([...SEL.sr])">Delete selected</button><button class="b o s" onclick="SEL.sr.clear();loadReturns()">Clear selection</button>`:'<span class="mut">Tick returns to print their return bills, or use the Return bill button on a row. A return bill is the normal bill with FROM and TO swapped and payment set to PREPAID.</span>'}</div>`;
+}
+function retForm(id){
+  const r=id?window._rets.find(x=>x.return_id===id):null;if(id&&!r)return;
+  modal(`<h2>${r?'Edit return '+esc(r.return_code):'Add return'}</h2><div class="row">
+   <div><label>Order ID <span class="mut">(optional)</span></label><input id="rt_o" value="${esc(r&&r.order_code||'')}" placeholder="ORD-000123"></div>
+   <div><label>Product *</label><select id="rt_p">${PRODUCTS.map(p=>`<option value="${p.product_id}" ${r&&p.product_id===r.product_id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></div>
+   <div><label>Qty *</label><input id="rt_q" type="number" min="1" value="${r?r.qty:1}"></div>
+   <div><label>Refund / reversed amount</label><input id="rt_a" type="number" step="0.01" value="${r?r.return_amount:0}"></div>
+   <div><label>Return shipping cost</label><input id="rt_c" type="number" step="0.01" value="${r?r.return_cost:0}"></div>
+   <div><label>Date</label><input id="rt_d" type="date" value="${(r&&r.returned_at||'').slice(0,10)||todayStr()}"></div></div>
+   <label>Note</label><input id="rt_n" value="${esc(r&&r.note||'')}">
+   <p class="mut">Saving puts the quantity back into stock. Linking an order marks that order as returned.</p>
+   <div class="bar" style="margin-top:12px"><button class="b g" onclick="retSave(${id||0})">Save</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
+}
+async function retSave(id){await act(async()=>{const b={order_code:val('rt_o'),product_id:+val('rt_p'),qty:+val('rt_q'),return_amount:val('rt_a'),return_cost:val('rt_c'),returned_at:val('rt_d'),note:val('rt_n')};
+  await api(id?'returns/'+id:'returns',id?'PATCH':'POST',b);closeModal();toast(id?'Return updated':'Return added, stock updated');loadReturns()})}
+function retDelForm(ids){
+  if(!ids.length){toast('Select at least one return',true);return}
+  const one1=ids.length===1,r=one1?window._rets.find(x=>x.return_id===ids[0]):null,need=one1?r.return_code:'DELETE '+ids.length;
+  modal(`<h2>Delete ${one1?'return '+esc(r.return_code):ids.length+' returns'}?</h2>
+   <p class="neg">This removes the return record(s) and takes their quantity back out of stock. An order with no return left goes back to dispatched (or new). It cannot be undone.</p>
+   <label>Type <b>${esc(need)}</b> to confirm</label><input id="rd_c" autocomplete="off">
+   <div class="bar" style="margin-top:12px"><button class="b" style="background:#b3261e;color:#fff" onclick="retDelDo(${JSON.stringify(ids)})">Delete</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
+}
+async function retDelDo(ids){await act(async()=>{const c=val('rd_c').trim();
+  if(ids.length===1)await api(`returns/${ids[0]}/delete`,'POST',{confirm:c});else await api('returns/bulk-delete','POST',{return_ids:ids,confirm:c});
+  ids.forEach(i=>SEL.sr.delete(i));closeModal();toast('Deleted');loadReturns()})}
+async function printReturnBills(ids){
+  if(!ids.length){toast('Select at least one return',true);return}
+  const w=window.open('','_blank');
+  if(!w){toast('Allow pop-ups for this page to open the bills',true);return}
+  w.document.write('<p style="font-family:Arial;padding:20px">Preparing return bills…</p>');
+  try{
+    const d=await api('labels?return_ids='+ids.join(','));
+    w.document.open();w.document.write(labelDoc(d,location.origin,[],false,true));w.document.close();
+  }catch(e){w.close();toast(e.message,true)}
 }
 function itemRow(){
-  return `<div class="it"><select class="ip" data-new="product" onchange="itemPrice(this)">${PRODUCTS.filter(p=>p.is_active).map(p=>`<option value="${p.product_id}" data-price="${p.selling_price}">${esc(p.name)} (stock ${p.stock})</option>`).join('')}${NO('product')}</select>
+  return `<div class="it"><select class="ip" data-new="product" onchange="itemPrice(this);itemSvc(this)">${PRODUCTS.filter(p=>p.is_active).map(p=>`<option value="${p.product_id}" data-price="${p.selling_price}">${esc(p.name)} (stock ${p.stock})</option>`).join('')}${NO('product')}</select>
   <input class="iq" type="number" min="1" value="1" oninput="itemPrice(this)"><input class="ia" type="number" step="0.01" placeholder="Amount"><button class="b o s" onclick="this.parentNode.remove()">✕</button></div>`;
 }
 function itemPrice(el){
   const row=el.closest('.it');const o=row.querySelector('.ip');
   row.querySelector('.ia').value=(Number(o.selectedOptions[0].dataset.price)*Number(row.querySelector('.iq').value||1)).toFixed(2);
 }
-function addItem(){const d=document.createElement('div');d.innerHTML=itemRow();const n=d.firstChild;document.getElementById('items').appendChild(n);itemPrice(n.querySelector('.ip'))}
+function itemSvc(el){ // the first product on a new order decides the parcel type (changeable afterwards)
+  const row=el.closest('.it'),sv=document.getElementById('f_svc');if(!sv||row!==document.querySelector('#items .it'))return;
+  const p=PRODUCTS.find(x=>x.product_id===+row.querySelector('.ip').value);if(p&&p.service_id)sv.value=p.service_id}
+function addItem(){const d=document.createElement('div');d.innerHTML=itemRow();const n=d.firstChild;document.getElementById('items').appendChild(n);itemPrice(n.querySelector('.ip'));itemSvc(n.querySelector('.ip'))}
 function orderForm(){
   modal(`<h2>New order</h2>
   <div class="row"><div><label>Customer name *</label><input id="f_name"></div><div><label>Mobile *</label><input id="f_mob" inputmode="numeric"></div><div><label>Alternate mobile</label><input id="f_alt"></div></div>
@@ -396,20 +457,21 @@ async function saveOrder(){
 }
 async function orderDetail(id){
   await act(async()=>{
-    const o=await api('orders/'+id);
+    const o=await api('orders/'+id);window._od=o;
     const a=o.address;
     modal(`<h2>Order ${esc(o.order_code)} ${tag(o.status)}</h2>
     <p class="mut">${fmt(o.ordered_at)} · ${esc(o.payment_method)} · ${esc(o.service||'no service')} · batch ${esc(o.batch||'-')}</p>
     <p><b>${esc(o.customer)}</b> · ${esc(o.mobile)}<br>${a?esc([a.line1,a.line2,a.line3,a.city,a.state,a.pincode].filter(Boolean).join(', ')):'<span class="mut">no address</span>'}</p>
     ${table([{h:'Product',f:r=>esc(r.product)},{h:'Qty',n:1,f:r=>r.qty},{h:'Amount',n:1,f:r=>inr(r.amount)},{h:'Cost',n:1,f:r=>inr(r.cost)}],o.lines)}
     <p>Tracking: ${o.shipments.length?o.shipments.map(s=>esc(s.barcode)+' '+(s.current_status?tag(s.current_status):'')).join(', '):'<span class="mut">none yet</span>'}</p>
-    ${o.returns.length?'<p class="neg">Returned: '+o.returns.map(r=>esc(r.return_code)+' ('+inr(r.return_amount)+')').join(', ')+'</p>':''}
+    ${o.returns.length?'<p class="neg">Returned: '+o.returns.map(r=>esc(r.return_code)+' ('+inr(r.return_amount)+') <button class="b o s" onclick="printReturnBills(['+r.return_id+'])">Return bill</button>').join(' &nbsp; ')+'</p>':''}
     <div class="bar">
      <select id="ns">${['new','in_dispatch','label_printed','packed','dispatched','delivered','cancelled'].map(s=>`<option value="${s}" ${s===o.status?'selected':''}>${s.replace(/_/g,' ')}</option>`).join('')}</select>
      <button class="b" onclick="setStatus(${o.order_id})">Update status</button>
      <button class="b g" onclick="editOrderForm(${o.order_id})">Edit order</button>
      <button class="b o" onclick="returnForm(${o.order_id})">Record return</button>
      <button class="b o" onclick="printLabels(${o.order_id})">Print label</button>
+     ${o.shipments.length?`<button class="b o" onclick="waDispatch([{order_code:_od.order_code,customer:_od.customer,mobile:_od.mobile,barcode:_od.shipments[0].barcode,items:_od.lines.map(l=>l.product+' x'+l.qty).join(', ')}])">WhatsApp tracking</button>`:''}
      <button class="b o" onclick="closeModal()">Close</button>
      <button class="b" style="background:#b3261e;color:#fff;margin-left:auto" onclick="deleteOrderForm(${o.order_id})">Delete order</button></div>`);
   });
@@ -484,6 +546,38 @@ async function returnForm(id){
 async function saveReturn(id){await act(async()=>{await api(`orders/${id}/return`,'POST',{product_id:+val('r_p'),qty:+val('r_q'),return_amount:val('r_a'),return_cost:val('r_c'),note:val('r_n')});closeModal();toast('Return recorded, stock updated');route()})}
 
 
+/* ---------- WhatsApp follow-up messages (opens WhatsApp with the text ready; you press send) ---------- */
+const WA_TRACK='https://www.indiapost.gov.in/_layouts/15/dop.portal.tracking/trackconsignment.aspx';
+const waFirst=n=>String(n||'').trim().split(/\s+/)[0]||'';
+const waMsg={
+  dispatch:r=>`Hello ${waFirst(r.customer)}, your BUYTOPIA order ${r.order_code} (${r.items||'your order'}) has been dispatched by India Post.\nTracking ID: ${r.barcode||r.tracking}\nTrack it here: ${WA_TRACK}\nIt usually reaches you in 4 to 6 business days. Thank you for shopping with BUYTOPIA!`,
+  feedback:r=>`Hello ${waFirst(r.customer)}, we hope your BUYTOPIA order ${r.order_code} (${r.items||'your order'}) reached you safely. We would love to hear how you find the product. Could you share a quick review or feedback? Thank you!`,
+  delayed:r=>`Hello ${waFirst(r.customer)}, your BUYTOPIA order ${r.order_code} (tracking ID ${r.tracking}) is taking longer than usual. We are following it up with India Post and will update you soon. Sorry for the wait!`};
+const waSent=()=>{try{return JSON.parse(localStorage.getItem('wa_sent')||'{}')}catch(e){return {}}};
+const waKey=(kind,r)=>kind+':'+r.order_code;
+function waLink(r,kind){const m=String(r.mobile||'').replace(/\D/g,'').slice(-10);return m.length===10?`https://wa.me/91${m}?text=${encodeURIComponent(waMsg[kind](r))}`:''}
+function waMark(kind,code,el){const s=waSent();s[kind+':'+code]=todayStr();localStorage.setItem('wa_sent',JSON.stringify(s));if(el){el.closest('tr').style.opacity='.5';el.closest('tr').querySelector('.wa_st').textContent='sent '+todayStr()}}
+function waModal(kind,title,intro,rows,extra){
+  const sent=waSent(),hide=document.getElementById('wa_hide')?document.getElementById('wa_hide').checked:true;
+  const list=rows.filter(r=>!hide||!sent[waKey(kind,r)]);
+  window._wa={kind,title,intro,rows,extra};
+  modal(`<h2>${esc(title)}</h2><p class="mut">${esc(intro)}</p>
+   <div class="bar"><label style="display:flex;gap:6px;align-items:center;margin:0"><input id="wa_hide" type="checkbox" style="width:auto" ${hide?'checked':''} onchange="waModal(_wa.kind,_wa.title,_wa.intro,_wa.rows,_wa.extra)"> Hide already messaged</label><span class="mut">${list.length} of ${rows.length} shown</span></div>
+   ${list.length?`<div class="tw"><table><thead><tr><th>Order</th><th>Customer</th><th>Mobile</th>${extra?`<th>${esc(extra.h)}</th>`:''}<th>Message</th><th></th></tr></thead><tbody>${list.map(r=>{const l=waLink(r,kind),s=sent[waKey(kind,r)];
+    return `<tr><td>${esc(r.order_code)}</td><td>${esc(r.customer)}</td><td>${esc(r.mobile)}</td>${extra?`<td>${esc(extra.f(r))}</td>`:''}<td style="max-width:340px;white-space:pre-wrap;font-size:12px">${esc(waMsg[kind](r))}</td><td>${l?`<a class="b g s" target="_blank" rel="noopener" href="${l}" onclick="waMark('${kind}','${esc(r.order_code)}',this)">Open WhatsApp</a>`:'<span class="neg">no valid mobile</span>'}<br><span class="mut wa_st">${s?'sent '+esc(s):''}</span></td></tr>`}).join('')}</tbody></table></div>`:'<p class="mut">Nothing to message right now.</p>'}
+   <div class="bar" style="margin-top:12px"><button class="b o" onclick="closeModal()">Close</button></div>`);
+}
+function waDispatch(sel){
+  const rows=sel.filter(r=>r.barcode||r.tracking);
+  if(!rows.length){toast('Select orders that already have a tracking ID',true);return}
+  const skipped=sel.length-rows.length;
+  waModal('dispatch','WhatsApp: tracking ID messages','Opens WhatsApp with the message ready for each customer; press send there. Orders without a tracking ID are left out'+(skipped?' ('+skipped+' left out)':'')+'.',rows.map(r=>({...r,tracking:r.barcode||r.tracking})));
+}
+async function waFeedback(){await act(async()=>{const d=await api('whatsapp-list?kind=feedback');
+  waModal('feedback','WhatsApp: feedback requests','Parcels delivered 1 to 3 days ago. Delivery comes from the India Post status you load under Tracking.',d,{h:'Delivered',f:r=>r.event_day+' ('+r.days+'d ago)'})})}
+async function waDelayed(){await act(async()=>{const d=await api('whatsapp-list?kind=delayed&days=6');
+  waModal('delayed','Not delivered after 6 days','Booked 6 or more days ago and not delivered. Chase these at the post office; the message is an optional note to the customer.',d,{h:'Booked',f:r=>(r.booked_on||'')+' ('+r.days+'d) '+(r.destination_office||'')})})}
+
 /* ---------- Paste orders (AI-assisted) ---------- */
 let PASTE=[];
 function defaultService(){const sp=SERVICES.find(v=>/speed/i.test(v.name));return sp?sp.service_id:(SERVICES[0]&&SERVICES[0].service_id)||null}   // Paste orders: Speed Post unless the text says otherwise
@@ -521,6 +615,7 @@ function pasteAuto(i){
 }
 function pasteProduct(i,v){
   const r=PASTE[i];r.product_id=+v||null;
+  const pp=PRODUCTS.find(x=>x.product_id===r.product_id);if(pp&&pp.service_id){r.service_id=pp.service_id;const sv=document.getElementById('psv'+i);if(sv)sv.value=pp.service_id}
   if(r.product_id&&!r.qty){r.qty=1;const q=document.getElementById('pqty'+i);if(q)q.value=1}
   pasteAuto(i);pasteCell(i);
 }
@@ -537,7 +632,7 @@ function renderPaste(engine,note){
     <div class="f2"><label>Name</label><input value="${esc(r.name)}" onchange="PASTE[${i}].name=this.value"></div>
     <div><label>Mobile</label><input value="${esc(r.mobile)}" onchange="PASTE[${i}].mobile=this.value"></div>
     <div><label>Payment</label><select onchange="PASTE[${i}].payment_method=this.value"><option value="" ${!r.payment_method?'selected':''}></option><option ${r.payment_method==='COD'?'selected':''}>COD</option><option ${r.payment_method==='PREPAID'?'selected':''}>PREPAID</option></select></div>
-    <div><label>Parcel type</label><select onchange="PASTE[${i}].service_id=+this.value||null">${SERVICES.map(v=>`<option value="${v.service_id}" ${v.service_id===r.service_id?'selected':''}>${esc(v.name)}</option>`).join('')}</select></div>
+    <div><label>Parcel type</label><select id="psv${i}" onchange="PASTE[${i}].service_id=+this.value||null">${SERVICES.map(v=>`<option value="${v.service_id}" ${v.service_id===r.service_id?'selected':''}>${esc(v.name)}</option>`).join('')}</select></div>
     <div class="f2"><label>Product</label><select data-new="product" onchange="pasteProduct(${i},this.value)"><option value=""></option>${pr.map(p=>`<option value="${p.product_id}" ${p.product_id===r.product_id?'selected':''}>${esc(p.name)}</option>`).join('')}${NO('product')}</select></div>
     <div><label>Qty</label><input id="pqty${i}" type="number" min="1" value="${r.qty??''}" oninput="pasteQty(${i},this.value)"></div>
     <div><label>Amount ₹</label><input id="pam${i}" type="number" step="0.01" value="${r.amount??''}" placeholder="${price(r)}" oninput="pasteAmt(${i},this.value)"></div>
@@ -805,7 +900,7 @@ async function customerDetail(id){
 
 /* ---------- Products ---------- */
 VIEWS.products=async v=>{
-  const d=await api('products');window._prods=d;
+  const d=await api('products');window._prods=d;if(!SERVICES||!SERVICES.length)SERVICES=await api('services');
   v.innerHTML=head('Products & stock','<button class="b o" onclick="importKind(\'products\')">Import CSV / Excel</button><button class="b g" onclick="productForm()">+ New product</button>')+`<div class="card">${fbar('pr',[
    {k:'q',label:'Search',ph:'name or code',w:'220px'},{k:'stock',label:'Stock',type:'select',opts:[['','All'],['low','Low (at or below limit)'],['neg','Zero or negative'],['ok','Healthy']]},
    {k:'active',label:'Active',type:'select',opts:[['1','Active only'],['','All'],['0','Inactive only']],def:'1'}],filterProducts)}<div id="pr"></div></div>`;
@@ -816,27 +911,29 @@ function filterProducts(){
   const d=window._prods.filter(p=>(!q||p.name.toLowerCase().includes(q)||p.product_code.toLowerCase().includes(q))
     &&(!f.active||String(p.is_active)===f.active)&&(!f.stock||(f.stock==='low'?p.stock<=p.low_stock_limit:f.stock==='neg'?p.stock<=0:p.stock>p.low_stock_limit)));
   fsum('pr',`${d.length} products · stock value ${inr(d.reduce((a,p)=>a+p.stock*p.standard_cost,0))}`);
-  listTable('pr',[{h:'Code',f:r=>esc(r.product_code),s:r=>Number(r.product_code)},{h:'Product',f:r=>esc(r.name),s:r=>r.name},{h:'Cost',n:1,f:r=>inr(r.standard_cost),s:r=>r.standard_cost},{h:'Selling',n:1,f:r=>inr(r.selling_price),s:r=>r.selling_price},{h:'MRP',n:1,f:r=>inr(r.mrp),s:r=>r.mrp},{h:'Packing',f:r=>r.packing?esc(r.packing):'<span class="mut">—</span>',s:r=>r.packing||'',x:r=>r.packing||''},{h:'Weight',n:1,f:r=>r.weight_g==null?'<span class="mut">—</span>':r.weight_g+' g',s:r=>r.weight_g==null?-1:r.weight_g,x:r=>r.weight_g==null?'':r.weight_g},
+  listTable('pr',[{h:'Code',f:r=>esc(r.product_code),s:r=>Number(r.product_code)},{h:'Product',f:r=>esc(r.name),s:r=>r.name},{h:'Cost',n:1,f:r=>inr(r.standard_cost),s:r=>r.standard_cost},{h:'Selling',n:1,f:r=>inr(r.selling_price),s:r=>r.selling_price},{h:'MRP',n:1,f:r=>inr(r.mrp),s:r=>r.mrp},{h:'Parcel type',f:r=>r.service?esc(r.service):'<span class="mut">—</span>',s:r=>r.service||'',x:r=>r.service||''},{h:'Packing',f:r=>r.packing?esc(r.packing):'<span class="mut">—</span>',s:r=>r.packing||'',x:r=>r.packing||''},{h:'Weight',n:1,f:r=>r.weight_g==null?'<span class="mut">—</span>':r.weight_g+' g',s:r=>r.weight_g==null?-1:r.weight_g,x:r=>r.weight_g==null?'':r.weight_g},
    {h:'On hand',n:1,f:r=>`<b class="${r.stock<=0?'neg':r.stock<=r.low_stock_limit?'':'pos'}">${r.stock}</b>`,s:r=>r.stock},
-   {h:'',f:r=>`<button class="b o s" onclick="adjustForm(${r.product_id},'${esc(r.name).replace(/'/g,'')}')">Adjust stock</button> <button class="b o s" onclick="priceForm(${r.product_id})">Edit</button>`}],d,null,'products');
+   {h:'',f:r=>kebab('pr'+r.product_id,[['Adjust stock',`adjustForm(${r.product_id},'${esc(r.name).replace(/'/g,'')}')`],['Edit',`priceForm(${r.product_id})`]])}],d,null,'products');
 }
 async function packOpts(sel){
   const m=await api('packing-materials');
   return '<option value="">— none —</option>'+m.filter(x=>x.is_active||x.material_id===sel).map(x=>`<option value="${x.material_id}" ${x.material_id===sel?'selected':''}>${esc(x.material_key)} (${x.kind}, ${x.length_cm}×${x.width_cm}×${x.height_cm} cm)</option>`).join('')+NO('packing');
 }
+const svcOpts=sel=>'<option value="">— not set —</option>'+SERVICES.map(v=>`<option value="${v.service_id}" ${v.service_id===sel?'selected':''}>${esc(v.name)}</option>`).join('');
 async function productForm(cb){
+  if(!SERVICES||!SERVICES.length)SERVICES=await api('services');
   const po=await packOpts(null);
-  formShow('product',cb,`<h2>New product</h2><div class="row"><div><label>Name *</label><input id="p_n"></div><div><label>Cost</label><input id="p_c" type="number"></div><div><label>Selling price</label><input id="p_s" type="number"></div><div><label>MRP</label><input id="p_m" type="number"></div><div><label>Weight (grams)</label><input id="p_w" type="number" min="0" step="1" placeholder="e.g. 450"></div><div><label>Packing</label><select id="p_pk" data-new="packing">${po}</select></div><div><label>Opening qty</label><input id="p_o" type="number" value="0"></div></div>
+  formShow('product',cb,`<h2>New product</h2><div class="row"><div><label>Name *</label><input id="p_n"></div><div><label>Cost</label><input id="p_c" type="number"></div><div><label>Selling price</label><input id="p_s" type="number"></div><div><label>MRP</label><input id="p_m" type="number"></div><div><label>Weight (grams)</label><input id="p_w" type="number" min="0" step="1" placeholder="e.g. 450"></div><div><label>Packing</label><select id="p_pk" data-new="packing">${po}</select></div><div><label>Parcel type</label><select id="p_sv">${svcOpts(null)}</select></div><div><label>Opening qty</label><input id="p_o" type="number" value="0"></div></div>
   <div class="bar"><button class="b g" onclick="saveProduct()">Save</button><button class="b o" onclick="formCancel('product')">Cancel</button></div>`);
 }
-async function saveProduct(){await act(async()=>{const rec=await api('products','POST',{name:val('p_n'),standard_cost:val('p_c'),selling_price:val('p_s'),mrp:val('p_m'),weight_g:val('p_w'),packing_material_id:val('p_pk'),opening_qty:val('p_o')});formEnd('product',{product_id:rec.product_id},'Product added')})}
+async function saveProduct(){await act(async()=>{const rec=await api('products','POST',{name:val('p_n'),standard_cost:val('p_c'),selling_price:val('p_s'),mrp:val('p_m'),weight_g:val('p_w'),packing_material_id:val('p_pk'),service_id:val('p_sv'),opening_qty:val('p_o')});formEnd('product',{product_id:rec.product_id},'Product added')})}
 async function priceForm(id){
   const p=window._prods.find(x=>x.product_id===id);
   const po=await packOpts(p.packing_material_id);
-  modal(`<h2>Edit ${esc(p.name)}</h2><div class="row"><div><label>Cost</label><input id="p_c" type="number" value="${p.standard_cost}"></div><div><label>Selling price</label><input id="p_s" type="number" value="${p.selling_price}"></div><div><label>MRP</label><input id="p_m" type="number" value="${p.mrp}"></div><div><label>Weight (grams)</label><input id="p_w" type="number" min="0" step="1" value="${p.weight_g??''}"></div><div><label>Packing</label><select id="p_pk" data-new="packing">${po}</select></div><div><label>Low-stock limit</label><input id="p_l" type="number" value="${p.low_stock_limit}"></div></div>
+  modal(`<h2>Edit ${esc(p.name)}</h2><div class="row"><div><label>Cost</label><input id="p_c" type="number" value="${p.standard_cost}"></div><div><label>Selling price</label><input id="p_s" type="number" value="${p.selling_price}"></div><div><label>MRP</label><input id="p_m" type="number" value="${p.mrp}"></div><div><label>Weight (grams)</label><input id="p_w" type="number" min="0" step="1" value="${p.weight_g??''}"></div><div><label>Packing</label><select id="p_pk" data-new="packing">${po}</select></div><div><label>Parcel type</label><select id="p_sv">${svcOpts(p.service_id)}</select></div><div><label>Low-stock limit</label><input id="p_l" type="number" value="${p.low_stock_limit}"></div></div>
   <div class="bar"><button class="b g" onclick="updProduct(${id})">Save</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
 }
-async function updProduct(id){await act(async()=>{await api('products/'+id,'PUT',{standard_cost:val('p_c'),selling_price:val('p_s'),mrp:val('p_m'),weight_g:val('p_w'),packing_material_id:val('p_pk'),low_stock_limit:val('p_l')});closeModal();toast('Saved');route()})}
+async function updProduct(id){await act(async()=>{await api('products/'+id,'PUT',{standard_cost:val('p_c'),selling_price:val('p_s'),mrp:val('p_m'),weight_g:val('p_w'),packing_material_id:val('p_pk'),service_id:val('p_sv'),low_stock_limit:val('p_l')});closeModal();toast('Saved');route()})}
 function adjustForm(id,name){
   modal(`<h2>Adjust stock: ${esc(name)}</h2><div class="row"><div><label>Change (+ add / − remove)</label><input id="a_q" type="number"></div><div><label>Reason *</label><input id="a_n" placeholder="damaged, count correction…"></div></div>
   <div class="bar"><button class="b g" onclick="saveAdjust(${id})">Save</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
@@ -959,9 +1056,16 @@ body.a4 .m46{display:none}body.a4 .ma4{display:block}
 .sheet:last-child{page-break-after:auto;break-after:auto}
 .cell{width:105mm;height:148.5mm;position:relative;overflow:hidden}
 .cell .lb{position:absolute;left:3mm;top:0;margin:0;transform-origin:0 0;transform:scale(.9744);page-break-after:auto;break-after:auto}
-@media print{.sheet{margin:0}}`;
-function labelDoc(d,base,pid,markAfter){
+@media print{.sheet{margin:0}}
+.pa4{width:210mm;height:297mm;margin:10px auto;background:#fff;position:relative;overflow:hidden;page-break-after:always;break-after:page}
+.pa4:last-child{page-break-after:auto;break-after:auto}
+.pa4 .lb{position:absolute;left:calc((210mm - 4in*1.94)/2);top:0;margin:0;transform-origin:0 0;transform:scale(1.94);page-break-after:auto;break-after:auto}
+@media print{.pa4{margin:0}}`;
+function labelDoc(d,base,pid,markAfter,full){
   const L=d.orders.map(o=>labelHTML(o,d.company,base));
+  if(full)return `<!doctype html><html><head><meta charset="utf-8"><title>BUYTOPIA return bills</title><style>${LABEL_CSS}</style><style>@page{size:A4 portrait;margin:0}</style></head><body>
+   <div class="bar"><button onclick="print()">Print / Save as PDF</button><span>${L.length} return bill(s), one full A4 page each. In the print window set Paper: A4, Margins: None, Scale: 100%.</span></div>
+   ${L.map(x=>`<div class="pa4">${x}</div>`).join('')}</body></html>`;
   let sheets='';for(let i=0;i<L.length;i+=4)sheets+=`<div class="sheet">${L.slice(i,i+4).map(x=>`<div class="cell">${x}</div>`).join('')}</div>`;
   return `<!doctype html><html><head><meta charset="utf-8"><title>BUYTOPIA labels</title><style>${LABEL_CSS}</style><style id="pg">@page{size:A4 portrait;margin:0}</style></head><body class="a4">
    <div class="bar"><button onclick="print()">Print / Save as PDF</button>${markAfter?`<button onclick="opener.markPrinted(${JSON.stringify(pid)},window)" style="background:#fff">Mark as label printed</button>`:''}
@@ -972,7 +1076,7 @@ function labelDoc(d,base,pid,markAfter){
 function labelHTML(o,co,base){
   const money=n=>(+n).toFixed(2);
   const total=o.lines.reduce((t,l)=>t+l.amount,0);
-  const cod=o.payment_method==='COD';
+  const ret=!!o.is_return,cod=!ret&&o.payment_method==='COD';   // a return bill is always PREPAID, with FROM and TO swapped
   const svc=({'Speed Post':'SPEED PARCEL','Business Parcel':'BUSINESS PARCEL'})[o.service]||(o.service||'').toUpperCase();
   const l1=o.line1||'';
   const parts=[l1,o.line2,o.line3].filter(Boolean);
@@ -980,11 +1084,12 @@ function labelHTML(o,co,base){
   const fl=[co.address_line1,co.address_line2,co.address_line3].filter(Boolean),fj=fl.join(' ').toLowerCase();
   [co.city,co.state,co.pincode].forEach(x=>{if(x&&!fj.includes(String(x).toLowerCase()))fl.push(x)});
   const from=fl.join(' ');
+  const comp=`<b>${esc(co.name)}</b><br>${esc(from)}<br>${co.mobile?'Phone - '+esc(co.mobile):''}`,cust=`<b>${esc(o.name)}</b><br>${esc(parts.join(', '))}<br>Phone - ${esc(o.mobile)}`;
   return `<div class="lb"><div class="top"><div class="th"><img src="${base}/label_logo.png"><div><div class="cod">${cod?'COD':'PREPAID'}</div>${cod?`<div class="amt">Rs. ${money(total)}</div>`:''}</div></div>
-   <div class="svc">${esc(svc)}</div>${co.postal_customer_id?`<div class="cid">CUSTOMER ID - ${esc(co.postal_customer_id)}</div>`:''}
-   <div class="bcw">${code39(o.order_code,260,36)||''}<div class="t">${esc(o.order_code)}</div></div></div>
-  <div class="ft"><div><div class="hd">FROM</div><div class="ad"><b>${esc(co.name)}</b><br>${esc(from)}<br>${co.mobile?'Phone - '+esc(co.mobile):''}</div></div>
-   <div><div class="hd">TO</div><div class="ad"><b>${esc(o.name)}</b><br>${esc(parts.join(', '))}<br>Phone - ${esc(o.mobile)}</div></div></div>
+   <div class="svc">${ret?'RETURN · ':''}${esc(svc)}</div>${co.postal_customer_id?`<div class="cid">CUSTOMER ID - ${esc(co.postal_customer_id)}</div>`:''}
+   <div class="bcw">${code39(o.order_code,260,36)||''}<div class="t">${esc(o.order_code)}${ret&&o.for_order?' (order '+esc(o.for_order)+')':''}</div></div></div>
+  <div class="ft"><div><div class="hd">FROM</div><div class="ad">${ret?cust:comp}</div></div>
+   <div><div class="hd">TO</div><div class="ad">${ret?comp:cust}</div></div></div>
   <div class="it"><div class="hd">ITEMS</div><table><tr><th>#</th><th>Product</th><th class="n">Qty</th><th class="n">Unit Price</th><th class="n">Total Price</th></tr>
    ${o.lines.map((l,i)=>`<tr><td>${i+1}</td><td>${esc(l.product)}</td><td class="n">${l.qty}</td><td class="n">${money(l.amount/l.qty)}</td><td class="n">${money(l.amount)}</td></tr>`).join('')}
    <tr><td colspan="4" class="n">TOTAL</td><td class="n">${money(total)}</td></tr></table></div>
@@ -1019,7 +1124,9 @@ VIEWS.dispatch=async v=>{
   <p class="mut">Orders you add from Sales appear here. Select orders to print their 4×6 labels, or print everything shown. After printing, you confirm and they move to “label printed”. Once a tracking ID is saved the order stays here as “dispatched” until you clear it.</p>`+
   fbar('dq',[{k:'q',label:'Search',ph:'order, name, mobile',w:'220px'},{k:'from',label:'From',type:'date'},{k:'to',label:'To',type:'date'},
    {k:'status',label:'Status',type:'select',opts:[['','In dispatch + label printed'],['in_dispatch','In dispatch (not printed)'],['label_printed','Label printed']]},
-   {k:'payment',label:'Payment',type:'select',opts:[['','All'],['COD','COD'],['PREPAID','Prepaid']]}],loadDispatch,true)+
+   {k:'payment',label:'Payment',type:'select',opts:[['','All'],['COD','COD'],['PREPAID','Prepaid']]},
+   {k:'service_id',label:'Parcel type',type:'select',opts:optsFrom(SERVICES,'service_id','name','All')},
+   {k:'has_tracking',label:'Tracking ID',type:'select',opts:[['','Any'],['1','Has tracking ID'],['0','No tracking ID yet']]}],loadDispatch,true)+
   `<div id="dq_bar"></div><div id="dq"></div></div>`;
   renderPending();loadDispatch();loadRecentScans();pendPush().then(pendPull);
   clearInterval(window._pendT);window._pendT=setInterval(pendTick,8000);
@@ -1032,25 +1139,34 @@ async function loadDispatch(){
   const f=fvals('dq'),q=fqs('dq');
   DQ_MATS=await api('packing-materials');
   const data=await api('orders?limit=2000&queue=1&'+q);
-  const have=new Set(data.map(r=>r.order_id));[...SEL.dq].forEach(i=>have.has(i)||SEL.dq.delete(i));
-  Object.keys(DQ_EDIT).forEach(k=>have.has(+k)||delete DQ_EDIT[k]);Object.keys(DQ_PACK).forEach(k=>have.has(+k)||delete DQ_PACK[k]);
+  // Selections and typed-in tracking IDs / packing choices belong to the order, not to the current filter: they stay when the
+  // filter or search changes. Only orders that have really left the queue are forgotten.
+  const have=new Set(data.map(r=>r.order_id));
+  data.forEach(r=>DQ_ROWS.set(r.order_id,r));
+  const hid=[...new Set([...SEL.dq,...Object.keys(DQ_EDIT).map(Number),...Object.keys(DQ_PACK).map(Number)])].filter(i=>!have.has(i));
+  if(hid.length){
+    const inq=new Map((await api('orders?limit=2000&queue=1')).map(r=>[r.order_id,r]));
+    hid.forEach(i=>{if(inq.has(i))DQ_ROWS.set(i,inq.get(i));else{SEL.dq.delete(i);delete DQ_EDIT[i];delete DQ_PACK[i];DQ_ROWS.delete(i)}});
+  }
   const np=data.filter(r=>r.status==='in_dispatch').length;
   fsum('dq',`${data.length} orders · ${np} waiting for label · ${data.length-np} label printed · ${data.reduce((a,r)=>a+(r.qty||0),0)} items · ${inr(data.reduce((a,r)=>a+(r.amount||0),0))}`);
-  window._dqData=data;
+  window._dqData=data;const prevSort=LIST.dq?LIST.dq.sort:{i:9,dir:1};   // default: orders with no tracking ID first
   listTable('dq',[
    {h:'Order ID',f:r=>`<a href="#" onclick="orderDetail(${r.order_id});return false">${esc(r.order_code)}</a>`,s:r=>r.order_code,x:r=>r.order_code},
    {h:'Date',f:r=>fmt(r.ordered_at),s:r=>r.ordered_at},
    {h:'Customer',f:r=>esc(r.customer)+'<br><span class="mut">'+esc(r.mobile)+'</span>',s:r=>r.customer},
    {h:'Items',f:r=>esc(r.items)},{h:'Qty',n:1,f:r=>r.qty||0,s:r=>r.qty||0},
-   {h:'Amount',n:1,f:r=>inr(r.amount),s:r=>r.amount},{h:'Pay',f:r=>esc(r.payment_method),s:r=>r.payment_method},
+   {h:'Amount',n:1,f:r=>inr(r.amount),s:r=>r.amount},{h:'Pay',f:r=>esc(r.payment_method),s:r=>r.payment_method},{h:'Parcel type',f:r=>esc(r.service||''),s:r=>r.service||''},
    {h:'Packing',f:r=>packSelect(r),s:r=>r.packing||'',x:r=>r.packing||''},
    {h:'Tracking ID',f:r=>`<input class="trk" value="${esc(DQ_EDIT[r.order_id]??r.barcode??'')}" placeholder="Tracking ID" autocomplete="off" oninput="dqEdit(${r.order_id},this)" style="width:150px;font-family:monospace">`,s:r=>DQ_EDIT[r.order_id]??r.barcode??'',x:r=>r.barcode||''},
    {h:'Status',f:r=>tag(r.status),s:r=>r.status},
    {h:'',f:r=>(r.qty||0)>1&&!/-(?:[A-Z]|\d{1,2})$/.test(r.order_code)?`<button class="b o s" onclick="splitForm(${r.order_id})">Split</button>`:''}],data,null,'dispatch_queue',{set:SEL.dq,key:r=>r.order_id,after:dispatchBar});
+  if(prevSort){LIST.dq.sort=prevSort;renderList('dq')}
   dispatchBar();
 }
 /* ---- split an order with more than one unit into parcels (-A, -B ... or -1, -2 ...) ---- */
 let SPLIT=null;
+const DQ_ROWS=new Map();const dqSelRows=()=>[...SEL.dq].map(i=>DQ_ROWS.get(i)).filter(Boolean);
 const splitLetter=i=>String.fromCharCode(65+i);
 async function splitForm(orderId){
   const [d,pm,prods]=await Promise.all([api('orders/'+orderId),api('packing-materials'),api('products')]);
@@ -1146,14 +1262,14 @@ async function dqSave(){
       if(id in DQ_PACK){await api('orders/'+id+'/edit','POST',{packing_material_id:DQ_PACK[id]});delete DQ_PACK[id]}
       if(id in DQ_EDIT){await api('orders/'+id+'/tracking','POST',{barcode:DQ_EDIT[id]});delete DQ_EDIT[id]}
       ok++}
-    catch(e){const r=(window._dqData||[]).find(x=>x.order_id===id);fail.push((r?r.order_code:id)+': '+e.message)}
+    catch(e){const r=DQ_ROWS.get(id);fail.push((r?r.order_code:id)+': '+e.message)}
   }
   toast((ok?ok+' order(s) saved. ':'')+(fail.length?'Not saved: '+fail.join(' · '):''),!!fail.length);
   await loadDispatch();if(typeof loadScanCache==='function')loadScanCache();
 }
 const SPLIT_RE=/-(?:[A-Z]|\d{1,2})$/;
 function mergeCheck(){ // returns '' when the selected rows can be merged, else the reason
-  const rows=(window._dqData||[]).filter(r=>SEL.dq.has(r.order_id));
+  const rows=dqSelRows();
   if(rows.length<2)return 'Select 2 or more split parts of the same order';
   if(rows.some(r=>!SPLIT_RE.test(r.order_code)))return 'Only split parts (ORD-…-A, -B) can be merged';
   if(new Set(rows.map(r=>r.order_code.replace(SPLIT_RE,''))).size>1)return 'The selected parts come from different orders';
@@ -1162,20 +1278,20 @@ function mergeCheck(){ // returns '' when the selected rows can be merged, else 
 }
 async function mergeSelected(){
   const why=mergeCheck();if(why){toast(why,true);return}
-  const rows=(window._dqData||[]).filter(r=>SEL.dq.has(r.order_id));
+  const rows=dqSelRows();
   if(!confirm('Merge '+rows.map(r=>r.order_code).join(', ')+' back into one order?\n\nIts label must be printed again.'))return;
   await act(async()=>{const r=await api('orders/merge','POST',{order_ids:rows.map(x=>x.order_id)});SEL.dq.clear();toast('Merged into '+r.order_code);loadDispatch();if(typeof loadScanCache==='function')loadScanCache()});
 }
 function dispatchBar(){
   const h=document.getElementById('dq_bar');if(!h)return;
-  const n=SEL.dq.size,all=(window._dqData||[]).length,mwhy=n?mergeCheck():'';
+  const n=SEL.dq.size,all=(window._dqData||[]).length,mwhy=n?mergeCheck():'',shownSel=(window._dqData||[]).filter(r=>SEL.dq.has(r.order_id)).length,hiddenSel=n-shownSel;
   const printWhy=printBlock();
-  h.innerHTML=`<div class="selbar">${n?`<b>${n} selected</b><button class="b s" onclick="printQueue([...SEL.dq])">Print labels (selected)</button><button class="b o s" ${mwhy?'disabled':''} title="${esc(mwhy||'Put the selected split parts back into one order')}" onclick="mergeSelected()">Merge</button><button class="b o s" onclick="removeFromDispatch()">Remove from dispatch</button><button class="b o s" onclick="clearDispatched([...SEL.dq])">Clear from list</button><button class="b g s" onclick="downloadDispatchXlsx([...SEL.dq])">Download XLSX (India Post)</button><button class="b o s" onclick="SEL.dq.clear();loadDispatch()">Clear selection</button>`:'<span class="mut">Tick orders to print selected, or</span>'}
+  h.innerHTML=`<div class="selbar">${n?`<b>${n} selected</b>${hiddenSel?`<span class="mut" title="Selected orders stay selected when you change the filter">(${hiddenSel} hidden by the filter)</span>`:''}<button class="b s" onclick="printQueue([...SEL.dq])">Print labels (selected)</button><button class="b o s" onclick="waDispatch(dqSelRows())">WhatsApp tracking (selected)</button><button class="b o s" ${mwhy?'disabled':''} title="${esc(mwhy||'Put the selected split parts back into one order')}" onclick="mergeSelected()">Merge</button><button class="b o s" onclick="removeFromDispatch()">Remove from dispatch</button><button class="b o s" onclick="clearDispatched([...SEL.dq])">Clear from list</button><button class="b g s" onclick="downloadDispatchXlsx([...SEL.dq])">Download XLSX (India Post)</button><button class="b o s" onclick="SEL.dq.clear();loadDispatch()">Clear selection</button>`:'<span class="mut">Tick orders to print selected, or</span>'}
    <span style="margin-left:auto"></span>${(window._dqData||[]).some(r=>r.status==='dispatched')?'<button class="b o s" onclick="clearDispatched(null)">Clear all dispatched</button>':''}<button class="b o s" id="dq_discard" style="display:none" onclick="dqDiscard()">Discard edits</button><button class="b s" id="dq_save" disabled onclick="dqSave()">Save</button><button class="b g s" id="dq_printall" ${printWhy?'disabled':''} title="${esc(printWhy||'Print the labels of everything in the list')}" onclick="printQueue((window._dqData||[]).map(r=>r.order_id))">Print all labels (${all})</button></div>`;
   dqSaveState();
 }
 async function downloadDispatchXlsx(ids){
-  const rows=(window._dqData||[]).filter(r=>ids.includes(r.order_id)),miss=rows.filter(r=>!r.barcode);
+  const rows=ids.map(i=>DQ_ROWS.get(i)).filter(Boolean),miss=rows.filter(r=>!r.barcode);
   if(miss.length){toast('These orders have no tracking ID yet: '+miss.map(r=>r.order_code).join(', '),true);return}
   await act(async()=>{
     busyOn();
@@ -1355,7 +1471,7 @@ async function activateBatch(id){await act(async()=>{await api(`batches/${id}/ac
 /* ---------- Tracking ---------- */
 VIEWS.tracking=async v=>{
   await loadRef();
-  v.innerHTML=head('Tracking','<button class="b o" onclick="copyUndelivered()">Copy undelivered tracking IDs</button><button class="b o" onclick="importForm()">Update status from Excel</button>')+`<div class="card">${fbar('tr',[
+  v.innerHTML=head('Tracking','<button class="b o" onclick="waFeedback()">WhatsApp: feedback messages</button><button class="b o" onclick="waDelayed()">Delayed (6+ days)</button><button class="b o" onclick="copyUndelivered()">Copy undelivered tracking IDs</button><button class="b o" onclick="importForm()">Update status from Excel</button>')+`<div class="card">${fbar('tr',[
    {k:'q',label:'Search',ph:'barcode, order, customer, destination',w:'240px'},{k:'from',label:'Booked from',type:'date'},{k:'to',label:'Booked to',type:'date'},
    {k:'status',label:'Status',type:'select',opts:[['','All'],['Delivered','Delivered'],['Not Delivered','Not Delivered'],['In Transit','In Transit']]},
    {k:'service_id',label:'Parcel type',type:'select',opts:optsFrom(SERVICES,'service_id','name','All')},
@@ -1499,12 +1615,26 @@ async function delTxn(id){const t=window._txns[id];if(!t)return;
 /* ---------- Loans ---------- */
 VIEWS.loans=async v=>{
   window._loans=await api('loans');
-  v.innerHTML=head('Loans','<button class="b g" onclick="loanForm()">+ New loan</button>')+`<div class="card">
+  v.innerHTML=head('Loans','<button class="b g" onclick="loanForm()">+ New loan</button>')+`<div class="card" id="lo_ins">${loanInsights(window._loans)}</div><div class="card">
   <p class="mut">Each loan posts to the cash ledger once. Balances are calculated, never typed.</p>${fbar('lo',[
    {k:'q',label:'Search party',w:'200px'},{k:'direction',label:'Direction',type:'select',opts:[['','All'],['borrowed','We borrowed'],['lent','We lent']]},
    {k:'status',label:'Status',type:'select',opts:[['','All'],['open','Open'],['closed','Closed']]}],filterLoans)}<div id="lo"></div></div>`;
   filterLoans();
 };
+function loanInsights(all){ // totals and a bar chart of what is still outstanding, from the loan amounts
+  const bal=l=>Math.max(l.disbursed-l.repaid,0),open=all.filter(l=>bal(l)>0);
+  const owe=open.filter(l=>l.direction==='borrowed'),due=open.filter(l=>l.direction==='lent');
+  const sum=a=>a.reduce((t,l)=>t+bal(l),0),oweT=sum(owe),dueT=sum(due),mx=Math.max(1,...open.map(bal));
+  const bars=(a,cls)=>a.length?[...a].sort((x,y)=>bal(y)-bal(x)).map(l=>`<div style="display:grid;grid-template-columns:130px 1fr 90px;gap:8px;align-items:center;margin:4px 0"><span title="${esc(l.party)}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(l.party)}</span><div style="background:#eef1f6;border-radius:4px;height:14px"><div style="width:${Math.max(2,bal(l)/mx*100)}%;height:14px;border-radius:4px;background:${cls}"></div></div><b style="text-align:right">${inr(bal(l))}</b></div>`).join(''):'<p class="mut" style="margin:4px 0">Nothing outstanding.</p>';
+  const top=owe.length?[...owe].sort((x,y)=>bal(y)-bal(x))[0]:null;
+  return `<div class="cards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:0 0 14px">
+   <div class="card" style="margin:0"><div class="mut">We owe (outstanding)</div><b class="neg" style="font-size:20px">${inr(oweT)}</b></div>
+   <div class="card" style="margin:0"><div class="mut">Owed to us</div><b class="pos" style="font-size:20px">${inr(dueT)}</b></div>
+   <div class="card" style="margin:0"><div class="mut">Net position</div><b class="${dueT-oweT<0?'neg':'pos'}" style="font-size:20px">${inr(dueT-oweT)}</b></div>
+   <div class="card" style="margin:0"><div class="mut">We owe the most to</div><b style="font-size:16px">${top?esc(top.party)+' · '+inr(bal(top)):'—'}</b></div></div>
+   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px;margin-bottom:14px">
+    <div><h3 style="margin:0 0 6px">We owe (by amount)</h3>${bars(owe,'#b3261e')}</div><div><h3 style="margin:0 0 6px">Owed to us (by amount)</h3>${bars(due,'#2e7d32')}</div></div>`;
+}
 function filterLoans(){
   const f=fvals('lo'),q=(f.q||'').toLowerCase();
   const d=window._loans.filter(l=>(!q||l.party.toLowerCase().includes(q))&&(!f.direction||l.direction===f.direction)&&(!f.status||l.status===f.status));
@@ -1512,12 +1642,29 @@ function filterLoans(){
   fsum('lo',`${d.length} loans · outstanding ${inr(d.reduce((a,l)=>a+bal(l),0))}`);
   listTable('lo',[{h:'Code',f:r=>esc(r.loan_code)},{h:'Party',f:r=>esc(r.party),s:r=>r.party},{h:'Direction',f:r=>r.direction==='borrowed'?'We borrowed':'We lent',s:r=>r.direction},
    {h:'Principal',n:1,f:r=>inr(r.disbursed),s:r=>r.disbursed},{h:'Repaid',n:1,f:r=>inr(r.repaid),s:r=>r.repaid},{h:'Outstanding',n:1,f:r=>`<b>${inr(bal(r))}</b>`,s:bal},{h:'Status',f:r=>tag(r.status),s:r=>r.status},
-   {h:'',f:r=>`<button class="b o s" onclick="repayForm(${r.loan_id},'${esc(r.party).replace(/'/g,'')}')">Record repayment</button> <button class="b o s" onclick="loanHistory(${r.loan_id},'${esc(r.party).replace(/'/g,'')}')">History</button>`}],d,null,'loans');
+   {h:'',f:r=>`<button class="b o s" onclick="repayForm(${r.loan_id},'${esc(r.party).replace(/'/g,'')}')">Record repayment</button> <button class="b o s" onclick="loanHistory(${r.loan_id},'${esc(r.party).replace(/'/g,'')}')">History</button> <button class="b o s" onclick="loanEditForm(${r.loan_id})">Edit</button> <button class="b s" style="background:#b3261e;color:#fff" onclick="loanDelForm(${r.loan_id})">Delete</button>`}],d,null,'loans');
 }
 async function loanHistory(id,name){
   await act(async()=>{const e=await api(`loans/${id}/entries`);
     modal(`<h2>${esc(name)} — entries</h2>${table([{h:'Date',f:r=>esc(r.txn_date)},{h:'Type',f:r=>r.loan_role==='repayment'?'Repayment':'Principal'},{h:'Direction',f:r=>r.direction==='in'?'Money in':'Money out'},{h:'Amount',n:1,f:r=>inr(r.amount)},{h:'Status',f:r=>tag(r.status)}],e)}<div class="bar" style="margin-top:12px"><button class="b o" onclick="closeModal()">Close</button></div>`)});
 }
+function loanEditForm(id){
+  const l=window._loans.find(x=>x.loan_id===id);if(!l)return;
+  modal(`<h2>Edit loan ${esc(l.loan_code)}</h2><p class="mut">${l.direction==='borrowed'?'We borrowed (money in)':'We lent (money out)'} · repaid so far ${inr(l.repaid)}. Repayments are edited in Finance.</p>
+  <div class="row"><div><label>Person / company *</label><input id="le_p" value="${esc(l.party)}"></div><div><label>Principal amount</label><input id="le_a" type="number" step="0.01" value="${l.disbursed}"></div>
+  <div><label>Date</label><input id="le_o" type="date" value="${esc(l.opened_on||'')}"></div><div><label>Due date</label><input id="le_d" type="date" value="${esc(l.due_on||'')}"></div></div>
+  <label>Purpose / note</label><input id="le_n" value="${esc(l.purpose||'')}">
+  <div class="bar" style="margin-top:12px"><button class="b g" onclick="loanEditSave(${id})">Save</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
+}
+async function loanEditSave(id){await act(async()=>{await api('loans/'+id,'PATCH',{party_name:val('le_p'),principal:val('le_a'),opened_on:val('le_o'),due_on:val('le_d'),purpose:val('le_n')});closeModal();toast('Loan updated');route()})}
+function loanDelForm(id){
+  const l=window._loans.find(x=>x.loan_id===id);if(!l)return;
+  modal(`<h2>Delete loan ${esc(l.loan_code)}?</h2><p><b>${esc(l.party)}</b> · principal ${inr(l.disbursed)} · repaid ${inr(l.repaid)}</p>
+  <p class="neg">This permanently deletes the loan and all its principal and repayment entries from Finance, so the cash balance changes. It cannot be undone.</p>
+  <label>Type <b>${esc(l.loan_code)}</b> to confirm</label><input id="ld_c" autocomplete="off">
+  <div class="bar" style="margin-top:12px"><button class="b" style="background:#b3261e;color:#fff" onclick="loanDelDo(${id})">Delete loan</button><button class="b o" onclick="closeModal()">Cancel</button></div>`);
+}
+async function loanDelDo(id){await act(async()=>{const r=await api(`loans/${id}/delete`,'POST',{confirm:val('ld_c').trim()});closeModal();toast(`Deleted ${r.deleted} (${r.entries_removed} entries)`);route()})}
 function loanForm(){
   modal(`<h2>New loan</h2><div class="row"><div><label>Person / company *</label><input id="l_p"></div><div><label>Direction</label><select id="l_d"><option value="borrowed">We borrowed (money in)</option><option value="lent">We lent (money out)</option></select></div>
   <div><label>Amount *</label><input id="l_a" type="number"></div><div><label>Date</label><input id="l_t" type="date" value="${new Date().toISOString().slice(0,10)}"></div></div>

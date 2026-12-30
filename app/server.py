@@ -61,6 +61,10 @@ def connect():
         db.execute("ALTER TABLE company_profile ADD COLUMN postal_customer_id TEXT")
         db.execute("UPDATE company_profile SET postal_customer_id='1378605615' WHERE id=1")
         db.commit()
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='product_packaging'").fetchone() and \
+            "service_id" not in [c[1] for c in db.execute("PRAGMA table_info(product_packaging)")]:
+        db.execute("ALTER TABLE product_packaging ADD COLUMN service_id INTEGER REFERENCES carrier_service (service_id) ON DELETE SET NULL")
+        db.commit()
     return db
 
 
@@ -105,7 +109,7 @@ def to_num(v, default=0.0):
 # ====================== Dashboard ======================
 def loan_balances(db):
     out = rows(db, """
-        SELECT l.loan_id, l.loan_code, p.name AS party, l.direction, l.status, l.opened_on,
+        SELECT l.loan_id, l.loan_code, p.name AS party, l.direction, l.status, l.opened_on, l.due_on, l.purpose,
           COALESCE(SUM(CASE WHEN t.status='done' AND t.loan_role='disbursement' THEN t.amount END),0) AS disbursed,
           COALESCE(SUM(CASE WHEN t.status='done' AND t.loan_role='repayment' THEN t.amount END),0) AS repaid,
           COALESCE(SUM(CASE WHEN t.status='pending' AND t.loan_role='repayment' THEN t.amount END),0) AS expected
@@ -219,6 +223,8 @@ def products(db, params, q, body):
     return rows(db, """SELECT p.*, s.qty AS stock,
                        (SELECT weight_g FROM product_packaging k WHERE k.product_id=p.product_id) AS weight_g,
                        (SELECT packing_material_id FROM product_packaging k WHERE k.product_id=p.product_id) AS packing_material_id,
+                       (SELECT k.service_id FROM product_packaging k WHERE k.product_id=p.product_id) AS service_id,
+                       (SELECT sv.name FROM product_packaging k JOIN carrier_service sv ON sv.service_id=k.service_id WHERE k.product_id=p.product_id) AS service,
                        (SELECT m.material_key FROM product_packaging k JOIN packing_material m ON m.material_id=k.packing_material_id
                          WHERE k.product_id=p.product_id) AS packing
                        FROM product p JOIN stock_on_hand s ON s.product_id=p.product_id ORDER BY p.product_id""")
@@ -236,6 +242,20 @@ def _set_packing(db, pid, value):
         db.execute("UPDATE product_packaging SET packing_material_id=? WHERE product_id=?", (mid, pid))
     elif mid is not None:
         db.execute("INSERT INTO product_packaging (product_id, packing_material_id) VALUES (?,?)", (pid, mid))
+
+
+def _set_service(db, pid, value):
+    """Choose the parcel type (Business Parcel or Speed Post) a product normally ships as. Blank clears it."""
+    if value in (None, ""):
+        sid = None
+    else:
+        sid = int(to_num(value, -1))
+        if not db.execute("SELECT 1 FROM carrier_service WHERE service_id=?", (sid,)).fetchone():
+            raise ApiError("parcel type not found")
+    if db.execute("SELECT 1 FROM product_packaging WHERE product_id=?", (pid,)).fetchone():
+        db.execute("UPDATE product_packaging SET service_id=? WHERE product_id=?", (sid, pid))
+    elif sid is not None:
+        db.execute("INSERT INTO product_packaging (product_id, service_id) VALUES (?,?)", (pid, sid))
 
 
 def _set_weight(db, pid, value):
@@ -264,6 +284,8 @@ def product_create(db, params, q, body):
         _set_weight(db, pid, body["weight_g"])
     if body.get("packing_material_id") not in (None, ""):
         _set_packing(db, pid, body["packing_material_id"])
+    if body.get("service_id") not in (None, ""):
+        _set_service(db, pid, body["service_id"])
     if to_num(body.get("opening_qty")):
         db.execute("INSERT INTO stock_movement (product_id, moved_on, qty_change, movement_type, note) VALUES (?,?,?,?,?)",
                    (pid, today(), int(to_num(body["opening_qty"])), "opening", "opening stock"))
@@ -273,7 +295,7 @@ def product_create(db, params, q, body):
 @route("PUT", r"/api/products/(?P<id>\d+)")
 def product_update(db, params, q, body):
     fields = {k: body[k] for k in ("name", "standard_cost", "selling_price", "mrp", "low_stock_limit", "is_active") if k in body}
-    if not fields and "weight_g" not in body and "packing_material_id" not in body:
+    if not fields and "weight_g" not in body and "packing_material_id" not in body and "service_id" not in body:
         raise ApiError("nothing to update")
     if fields:
         sets = ", ".join(f"{k}=?" for k in fields)
@@ -282,6 +304,8 @@ def product_update(db, params, q, body):
         _set_weight(db, params["id"], body["weight_g"])
     if "packing_material_id" in body:
         _set_packing(db, params["id"], body["packing_material_id"])
+    if "service_id" in body:
+        _set_service(db, params["id"], body["service_id"])
     return one(db, """SELECT p.*, (SELECT weight_g FROM product_packaging k WHERE k.product_id=p.product_id) AS weight_g,
                       (SELECT packing_material_id FROM product_packaging k WHERE k.product_id=p.product_id) AS packing_material_id
                       FROM product p WHERE product_id=?""", (params["id"],))
@@ -427,6 +451,18 @@ def order_get(db, params, q, body):
     return o
 
 
+def _product_service(db, items):
+    """Parcel type for an order that did not name one: the type set on its first product that has one."""
+    for it in items or []:
+        try:
+            r = one(db, "SELECT service_id FROM product_packaging WHERE product_id=?", (int(it.get("product_id")),))
+        except (TypeError, ValueError):
+            continue
+        if r and r["service_id"]:
+            return r["service_id"]
+    return None
+
+
 @route("POST", "/api/orders")
 def order_create(db, params, q, body):
     need(body, "payment_method")
@@ -447,7 +483,7 @@ def order_create(db, params, q, body):
     code = next_code(db, "ORD")
     batch = body.get("batch_id") or (one(db, "SELECT batch_id FROM dispatch_batch WHERE is_active=1") or {}).get("batch_id")
     cur = db.execute("INSERT INTO sales_order (order_code, customer_id, address_id, ordered_at, payment_method, service_id, batch_id, status, notes) VALUES (?,?,?,?,?,?,?,?,?)",
-                     (code, cid, aid, now(), body["payment_method"], body.get("service_id"), batch, "new", body.get("notes")))
+                     (code, cid, aid, now(), body["payment_method"], body.get("service_id") or _product_service(db, items), batch, "new", body.get("notes")))
     oid = cur.lastrowid
     for it in items:
         prod = one(db, "SELECT * FROM product WHERE product_id=?", (it["product_id"],))
@@ -894,6 +930,125 @@ def returns(db, params, q, body):
     return rows(db, sql, args)
 
 
+def _return_stock(db, rid, product_id, qty, day):
+    """Keep the stock movement of a return in step with the return record (qty comes back into stock)."""
+    if db.execute("SELECT 1 FROM stock_movement WHERE ref_table='return_order' AND ref_id=?", (rid,)).fetchone():
+        db.execute("UPDATE stock_movement SET product_id=?, qty_change=?, moved_on=? WHERE ref_table='return_order' AND ref_id=?", (product_id, qty, day, rid))
+    else:
+        db.execute("INSERT INTO stock_movement (product_id, moved_on, qty_change, movement_type, ref_table, ref_id) VALUES (?,?,?,?,?,?)",
+                   (product_id, day, qty, "return_in", "return_order", rid))
+
+
+def _return_fields(db, body, cur=None):
+    """Validate the fields of a return (add or edit) and resolve the order it belongs to."""
+    c = cur or {}
+    pid = int(to_num(body.get("product_id", c.get("product_id")), 0))
+    if not one(db, "SELECT 1 AS x FROM product WHERE product_id=?", (pid,)):
+        raise ApiError("choose a product")
+    qty = int(to_num(body.get("qty", c.get("qty")), 0))
+    if qty <= 0:
+        raise ApiError("quantity must be at least 1")
+    amount = to_num(body.get("return_amount", c.get("return_amount")))
+    cost = to_num(body.get("return_cost", c.get("return_cost")))
+    if amount < 0 or cost < 0:
+        raise ApiError("amounts cannot be negative")
+    oid, cust = c.get("order_id"), c.get("customer_id")
+    if "order_code" in body:
+        code = str(body["order_code"] or "").strip()
+        if code:
+            o = one(db, "SELECT order_id, customer_id FROM sales_order WHERE upper(order_code)=upper(?)", (code,))
+            if not o:
+                raise ApiError(f"order {code} not found")
+            oid, cust = o["order_id"], o["customer_id"]
+        else:
+            oid = None
+    day = str(body.get("returned_at") or c.get("returned_at") or now())[:19]
+    if len(day) == 10:
+        day += " 00:00:00"
+    note = str(body.get("note", c.get("note") or "") or "").strip() or None
+    return {"product_id": pid, "qty": qty, "return_amount": amount, "return_cost": cost, "order_id": oid, "customer_id": cust, "returned_at": day, "note": note}
+
+
+@route("POST", "/api/returns")
+def return_create(db, params, q, body):
+    """Add a return by hand (with or without an order). Stock goes back up; a linked order becomes 'returned'."""
+    f = _return_fields(db, body)
+    if f["customer_id"] is None and body.get("customer_name"):
+        c = one(db, "SELECT customer_id FROM customer WHERE lower(name)=lower(?)", (str(body["customer_name"]).strip(),))
+        f["customer_id"] = c["customer_id"] if c else None
+    batch = one(db, "SELECT batch_id FROM sales_order WHERE order_id=?", (f["order_id"],))["batch_id"] if f["order_id"] else None
+    code = next_code(db, "RET")
+    rid = db.execute("""INSERT INTO return_order (return_code, order_id, customer_id, product_id, qty, return_amount, return_cost, returned_at, batch_id, note)
+                        VALUES (?,?,?,?,?,?,?,?,?,?)""", (code, f["order_id"], f["customer_id"], f["product_id"], f["qty"], f["return_amount"],
+                                                          f["return_cost"], f["returned_at"], batch, f["note"])).lastrowid
+    _return_stock(db, rid, f["product_id"], f["qty"], f["returned_at"][:10])
+    if f["order_id"]:
+        db.execute("UPDATE sales_order SET status='returned' WHERE order_id=?", (f["order_id"],))
+    return {"return_id": rid, "return_code": code}
+
+
+@route("PATCH", r"/api/returns/(?P<id>\d+)")
+def return_update(db, params, q, body):
+    rid = int(params["id"])
+    cur = one(db, "SELECT * FROM return_order WHERE return_id=?", (rid,))
+    if not cur:
+        raise ApiError("return not found", 404)
+    f = _return_fields(db, body, cur)
+    db.execute("""UPDATE return_order SET order_id=?, customer_id=?, product_id=?, qty=?, return_amount=?, return_cost=?, returned_at=?, note=? WHERE return_id=?""",
+               (f["order_id"], f["customer_id"], f["product_id"], f["qty"], f["return_amount"], f["return_cost"], f["returned_at"], f["note"], rid))
+    _return_stock(db, rid, f["product_id"], f["qty"], f["returned_at"][:10])
+    if f["order_id"]:
+        db.execute("UPDATE sales_order SET status='returned' WHERE order_id=? AND status NOT IN ('returned')", (f["order_id"],))
+    if cur["order_id"] and cur["order_id"] != f["order_id"]:
+        _reopen_order(db, cur["order_id"])
+    return {"ok": True}
+
+
+def _reopen_order(db, oid):
+    """After the last return of an order is deleted, take the order out of 'returned': dispatched if it has a tracking ID, else new."""
+    if db.execute("SELECT 1 FROM return_order WHERE order_id=?", (oid,)).fetchone():
+        return
+    o = one(db, "SELECT status FROM sales_order WHERE order_id=?", (oid,))
+    if o and o["status"] == "returned":
+        has = db.execute("SELECT 1 FROM shipment WHERE order_id=?", (oid,)).fetchone()
+        db.execute("UPDATE sales_order SET status=? WHERE order_id=?", ("dispatched" if has else "new", oid))
+
+
+def _delete_returns(db, ids):
+    codes = []
+    for rid in ids:
+        r = one(db, "SELECT * FROM return_order WHERE return_id=?", (rid,))
+        if not r:
+            continue
+        db.execute("DELETE FROM stock_movement WHERE ref_table='return_order' AND ref_id=?", (rid,))
+        db.execute("DELETE FROM return_order WHERE return_id=?", (rid,))
+        if r["order_id"]:
+            _reopen_order(db, r["order_id"])
+        codes.append(r["return_code"])
+    return codes
+
+
+@route("POST", r"/api/returns/(?P<id>\d+)/delete")
+def return_delete(db, params, q, body):
+    """Delete a return and take its quantity back out of stock. The caller sends {"confirm": <return code>}."""
+    r = one(db, "SELECT return_code FROM return_order WHERE return_id=?", (params["id"],))
+    if not r:
+        raise ApiError("return not found", 404)
+    if body.get("confirm") != r["return_code"]:
+        raise ApiError("confirmation does not match the return code")
+    return {"deleted": _delete_returns(db, [int(params["id"])])[0]}
+
+
+@route("POST", "/api/returns/bulk-delete")
+def returns_bulk_delete(db, params, q, body):
+    ids = sorted({int(x) for x in (body.get("return_ids") or [])})
+    if not ids:
+        raise ApiError("select at least one return")
+    if str(body.get("confirm", "")).strip().upper() != f"DELETE {len(ids)}":
+        raise ApiError(f"type DELETE {len(ids)} to confirm")
+    return {"deleted": len(_delete_returns(db, ids))}
+
+
 # ====================== Purchases ======================
 @route("GET", "/api/vendors")
 def vendors(db, params, q, body):
@@ -1030,9 +1185,34 @@ def scan(db, params, q, body):
     return {"ok": True, "barcode": barcode}
 
 
+def _return_bills(db, ids):
+    """Return bills (labels) for return records. They look like the normal bill with FROM and TO swapped: the customer sends the
+    parcel back to us. Always PREPAID (no COD collection on a return), and the return code is the barcode."""
+    if not ids:
+        raise ApiError("select at least one return")
+    recs = rows(db, f"""SELECT r.return_id, r.return_code, r.qty, r.return_amount, p.name AS product, o.order_code, o.service_id,
+                       sv.name AS service, c.name, c.mobile, a.line1, a.line2, a.line3, a.city, a.state, a.pincode, r.order_id
+                       FROM return_order r JOIN product p ON p.product_id=r.product_id
+                       LEFT JOIN sales_order o ON o.order_id=r.order_id LEFT JOIN customer c ON c.customer_id=COALESCE(r.customer_id, o.customer_id)
+                       LEFT JOIN address a ON a.address_id=o.address_id LEFT JOIN carrier_service sv ON sv.service_id=o.service_id
+                       WHERE r.return_id IN ({",".join("?" * len(ids))}) ORDER BY r.return_id""", ids)
+    missing = [r["return_code"] for r in recs if not r["name"] or not r["line1"]]
+    if missing:
+        raise ApiError("no customer address on record for: " + ", ".join(missing) + " (the return is not linked to an order with an address)")
+    orders = []
+    for r in recs:
+        orders.append({"order_id": r["return_id"], "order_code": r["return_code"], "payment_method": "PREPAID", "service": r["service"],
+                       "name": r["name"], "mobile": r["mobile"], "line1": r["line1"], "line2": r["line2"], "line3": r["line3"],
+                       "city": r["city"], "state": r["state"], "pincode": r["pincode"], "is_return": True, "for_order": r["order_code"],
+                       "lines": [{"product": r["product"], "qty": r["qty"], "amount": r["return_amount"]}]})
+    return {"company": one(db, "SELECT * FROM company_profile WHERE id=1"), "orders": orders}
+
+
 @route("GET", "/api/labels")
 def labels(db, params, q, body):
     """Everything needed to print 4x6 bills/labels for a batch, or for specific orders."""
+    if q.get("return_ids"):
+        return _return_bills(db, [int(x) for x in q["return_ids"].split(",") if x.strip().isdigit()][:500])
     where, args = ["o.status IN ('new','in_dispatch','label_printed','packed','dispatched')"], []
     if q.get("order_ids"):
         ids = [int(x) for x in q["order_ids"].split(",") if x.strip().isdigit()][:500]
@@ -1108,6 +1288,48 @@ def shipments_undelivered_ids(db, params, q, body):
                     ORDER BY COALESCE(s.booked_on,''), s.shipment_id""")
     ids = [x["barcode"] for x in r if x["barcode"]]
     return {"count": len(ids), "text": ", ".join(ids)}
+
+
+@route("GET", "/api/whatsapp-list")
+def whatsapp_list(db, params, q, body):
+    """Customers to message on WhatsApp.
+    kind=feedback: delivered parcels whose delivery was 1 to 3 days ago (ask for a review).
+    kind=delayed:  parcels booked 6 or more days ago that are not delivered yet (to chase the post office)."""
+    kind = q.get("kind", "feedback")
+    base = """SELECT o.order_id, o.order_code, c.name AS customer, c.mobile, s.barcode AS tracking, s.booked_on, s.current_status, s.destination_office,
+              substr(s.last_event_at,1,10) AS event_day,
+              (SELECT group_concat(p.name || ' x' || l.qty, ', ') FROM sales_order_line l JOIN product p ON p.product_id=l.product_id WHERE l.order_id=o.order_id) AS items
+              FROM shipment s JOIN sales_order o ON o.order_id=s.order_id JOIN customer c ON c.customer_id=o.customer_id"""
+    t = today()
+    if kind == "feedback":
+        lo, hi = int(q.get("min_days", 1)), int(q.get("max_days", 3))
+        out = rows(db, base + " WHERE s.current_status='Delivered' AND s.last_event_at IS NOT NULL AND o.status<>'returned' ORDER BY s.last_event_at DESC LIMIT 1000")
+        from datetime import date
+        keep = []
+        for r in out:
+            try:
+                age = (date.fromisoformat(t) - date.fromisoformat(r["event_day"])).days
+            except (TypeError, ValueError):
+                continue
+            if lo <= age <= hi:
+                r["days"] = age
+                keep.append(r)
+        return keep
+    if kind == "delayed":
+        days = int(q.get("days", 6))
+        out = rows(db, base + " WHERE COALESCE(s.current_status,'')<>'Delivered' AND s.booked_on IS NOT NULL AND o.status NOT IN ('returned','cancelled','delivered') ORDER BY s.booked_on LIMIT 2000")
+        from datetime import date
+        keep = []
+        for r in out:
+            try:
+                age = (date.fromisoformat(t) - date.fromisoformat(r["booked_on"])).days
+            except (TypeError, ValueError):
+                continue
+            if age >= days:
+                r["days"] = age
+                keep.append(r)
+        return keep
+    raise ApiError("kind must be feedback or delayed")
 
 
 @route("GET", "/api/shipments")
@@ -1241,7 +1463,7 @@ def tracking_import(db, params, q, body):
 COURIER_HEADERS = ["SERIAL NUMBER", "BARCODE NO", "PHYSICAL WEIGHT", "REG", "OTP", "RECEIVER CITY", "RECEIVER PINCODE", "RECEIVER NAME",
                    "RECEIVER ADD LINE 1", "RECEIVER ADD LINE 2", "RECEIVER ADD LINE 3", "ACK", "SENDER MOBILE NO", "RECEIVER MOBILE NO",
                    "PREPAYMENT CODE", "VALUE OF PREPAYMENT", "CODR/COD", "VALUE FOR CODR/COD", "INSURANCE TYPE",
-                   "VALUE OF INSURANCE", "SHAPE OF ARTICLE", "LENGTH", "BREADTH/DIAMETER", "HEIGHT", "PRIORITY FLAG", "DELIVERY INSTRUCTION",
+                   "VALUE OF INSURANCE", "SHAPE OF ARTICLE", "LENGTH ", "BREADTH/DIAMETER", "HEIGHT", "PRIORITY FLAG", "DELIVERY INSTRUCTION",
                    "DELIVERY SLOT", "INSTRUCTION RTS", "SENDER NAME", "SENDER COMPANY NAME", "SENDER CITY", "SENDER STATE/UT", "SENDER PINCODE",
                    "SENDER EMAILID", "SENDER ALT CONTACT", "SENDER KYC", "SENDER TAX", "RECEIVER COMPANY NAME", "RECEIVER STATE/UT",
                    "RECEIVER EMAILID", "RECEIVER ALT CONTACT", "RECEIVER KYC", "RECEIVER TAX REF", "ALT ADDRESS FLAG", "BULK REFERENCE",
@@ -1273,7 +1495,7 @@ def export_courier(db, params, q, body):
             "RECEIVER ADD LINE 1": clean_addr(r["line1"]), "RECEIVER ADD LINE 2": clean_addr(r["line2"]), "RECEIVER ADD LINE 3": clean_addr(r["line3"]),
             "ACK": "FALSE", "SENDER MOBILE NO": company["mobile"], "RECEIVER MOBILE NO": r["mobile"],
             "CODR/COD": "COD" if cod else "", "VALUE FOR CODR/COD": r["amount"] if cod else "", "DECLARED VALUE": r["amount"],
-            "SHAPE OF ARTICLE": "NROL", "LENGTH": r["length_cm"] or "", "BREADTH/DIAMETER": r["breadth_cm"] or "", "HEIGHT": r["height_cm"] or "",
+            "SHAPE OF ARTICLE": "NROL", "LENGTH ": r["length_cm"] or "", "BREADTH/DIAMETER": r["breadth_cm"] or "", "HEIGHT": r["height_cm"] or "",
             "PRIORITY FLAG": 0, "SENDER NAME": company["name"], "SENDER CITY": company["city"], "SENDER STATE/UT": company["state"],
             "SENDER PINCODE": company["pincode"], "RECEIVER STATE/UT": r["state"] or "", "ALT ADDRESS FLAG": 0, "BULK REFERENCE": r["order_code"],
             "SENDER ADD LINE 1": clean_addr(company["address_line1"]), "SENDER ADD LINE 2": clean_addr(company["address_line2"]), "SENDER ADD LINE 3": clean_addr(company["address_line3"], "-"),
@@ -1293,9 +1515,10 @@ def post_office_so(text):
     return t if not t or t.endswith(" SO") else t + " SO"
 
 
-def make_xlsx(table, sheet="Sheet1", text_cols=()):
+def make_xlsx(table, sheet="Sheet1", text_cols=(), plain=False):
     """Minimal .xlsx writer (standard library only). table = list of rows, first row = header. Numbers stay numbers
-    unless the column is in text_cols (mobile numbers, pincodes, tracking IDs)."""
+    unless the column is in text_cols (mobile numbers, pincodes, tracking IDs).
+    plain=True gives a pure-text sheet: no bold header, colours, column widths or frozen row (what the post office wants)."""
     import zipfile
     from xml.sax.saxutils import escape
 
@@ -1317,17 +1540,21 @@ def make_xlsx(table, sheet="Sheet1", text_cols=()):
             if ri > 1 and isinstance(v, (int, float)) and head[ci] not in text_cols:
                 cells.append('<c r="%s"><v>%s</v></c>' % (ref, repr(v) if isinstance(v, float) else v))
             else:
-                cells.append('<c r="%s" t="inlineStr"%s><is><t xml:space="preserve">%s</t></is></c>' % (ref, ' s="1"' if ri == 1 else "", escape(str(v))))
+                cells.append('<c r="%s" t="inlineStr"%s><is><t xml:space="preserve">%s</t></is></c>' % (ref, ' s="1"' if ri == 1 and not plain else "", escape(str(v))))
         body.append('<row r="%d">%s</row>' % (ri, "".join(cells)))
-    widths = "".join('<col min="%d" max="%d" width="%d" customWidth="1"/>' % (i + 1, i + 1, max(12, min(34, len(str(h)) + 3))) for i, h in enumerate(head))
+    widths = "" if plain else "".join('<col min="%d" max="%d" width="%d" customWidth="1"/>' % (i + 1, i + 1, max(12, min(34, len(str(h)) + 3))) for i, h in enumerate(head))
     files = {
         "[Content_Types].xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>',
         "_rels/.rels": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
         "xl/workbook.xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="%s" sheetId="1" r:id="rId1"/></sheets></workbook>' % escape(sheet),
         "xl/_rels/workbook.xml.rels": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>',
         "xl/styles.xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs></styleSheet>',
-        "xl/worksheets/sheet1.xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>%s</cols><sheetData>%s</sheetData></worksheet>' % (widths, "".join(body)),
+        "xl/worksheets/sheet1.xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">%s%s<sheetData>%s</sheetData></worksheet>' % ("" if plain else '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>', "" if plain else "<cols>%s</cols>" % widths, "".join(body)),
     }
+    if plain:   # one default style only: default font, no bold, no fill, no border
+        files["xl/styles.xml"] = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>'
+                                  '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+                                  '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs></styleSheet>')
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for name, data in files.items():
@@ -1369,7 +1596,7 @@ def export_dispatch_xlsx(db, params, q, body):
             "RECEIVER ADD LINE 1": clean_addr(a.get("line1")), "RECEIVER ADD LINE 2": post_office_so(a.get("line2")), "RECEIVER ADD LINE 3": clean_addr(a.get("line3")),
             "ACK": "FALSE", "SENDER MOBILE NO": company["mobile"], "RECEIVER MOBILE NO": c["mobile"],
             "CODR/COD": "cod" if cod else "", "VALUE FOR CODR/COD": amount if cod else "",
-            "SHAPE OF ARTICLE": "NROL", "LENGTH": mat["length_cm"] if mat else "", "BREADTH/DIAMETER": mat["width_cm"] if mat else "", "HEIGHT": mat["height_cm"] if mat else "",
+            "SHAPE OF ARTICLE": "NROL", "LENGTH ": mat["length_cm"] if mat else "", "BREADTH/DIAMETER": mat["width_cm"] if mat else "", "HEIGHT": mat["height_cm"] if mat else "",
             "PRIORITY FLAG": "FALSE", "SENDER NAME": company["name"], "SENDER CITY": company["city"], "SENDER STATE/UT": company["state"],
             "SENDER PINCODE": company["pincode"], "RECEIVER STATE/UT": str(a.get("state") or "").strip().upper(), "RECEIVER ALT CONTACT": c["alt_mobile"] or "",
             "ALT ADDRESS FLAG": "FALSE", "BULK REFERENCE": r["order_code"],
@@ -1383,7 +1610,7 @@ def export_dispatch_xlsx(db, params, q, body):
     for i, line in enumerate(out_rows, start=1):
         line["SERIAL NUMBER"] = i
         table.append([line.get(h, "") for h in COURIER_HEADERS])
-    return Raw(make_xlsx(table, "Sales - Dispatch O_P", COURIER_TEXT_COLS),
+    return Raw(make_xlsx(table, "Sales - Dispatch O_P", COURIER_TEXT_COLS, plain=True),
                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Bulk_CoD_Cash_BUYTOPIA_%s.xlsx" % datetime.now().strftime("%d-%m-%Y"))
 
 
@@ -1568,6 +1795,68 @@ def loan_create(db, params, q, body):
     return {"loan_id": lid}
 
 
+@route("PATCH", r"/api/loans/(?P<id>\d+)")
+def loan_update(db, params, q, body):
+    """Edit a loan: the person / company name, the date it started, due date, purpose and the principal amount.
+    The principal can be changed here only when the loan has a single principal entry; otherwise edit the entries in Finance."""
+    lid = int(params["id"])
+    loan = one(db, "SELECT l.*, p.name AS party FROM loan l JOIN loan_party p ON p.party_id=l.party_id WHERE l.loan_id=?", (lid,))
+    if not loan:
+        raise ApiError("loan not found", 404)
+    if "party_name" in body:
+        name = str(body["party_name"] or "").strip()
+        if not name:
+            raise ApiError("name cannot be blank")
+        if name.lower() != loan["party"].lower():
+            other = one(db, "SELECT party_id FROM loan_party WHERE lower(name)=lower(?)", (name,))
+            if other and one(db, "SELECT 1 AS x FROM loan WHERE party_id=? AND direction=?", (other["party_id"], loan["direction"])):
+                raise ApiError(f"{name} already has a loan of this kind: add to that one instead")
+            if other:
+                db.execute("UPDATE loan SET party_id=? WHERE loan_id=?", (other["party_id"], lid))
+            else:
+                n = one(db, "SELECT COUNT(*) AS n FROM loan WHERE party_id=?", (loan["party_id"],))["n"]
+                if n == 1:
+                    db.execute("UPDATE loan_party SET name=? WHERE party_id=?", (name, loan["party_id"]))
+                else:
+                    pid = db.execute("INSERT INTO loan_party (party_code, name) VALUES (?,?)", (next_code(db, "PTY", 4), name)).lastrowid
+                    db.execute("UPDATE loan SET party_id=? WHERE loan_id=?", (pid, lid))
+            db.execute("UPDATE txn SET description=? WHERE loan_id=? AND description=?", (name, lid, loan["party"]))
+    for key in ("opened_on", "due_on", "purpose"):
+        if key in body:
+            v = str(body[key] or "").strip() or None
+            db.execute(f"UPDATE loan SET {key}=? WHERE loan_id=?", (v, lid))
+    if "principal" in body and str(body["principal"]).strip() != "":
+        amt = to_num(body["principal"])
+        if amt <= 0:
+            raise ApiError("principal must be greater than zero")
+        ent = rows(db, "SELECT txn_id FROM txn WHERE loan_id=? AND loan_role='disbursement'", (lid,))
+        if len(ent) != 1:
+            raise ApiError("this loan has %d principal entries: edit them one by one in Finance" % len(ent))
+        db.execute("UPDATE txn SET amount=? WHERE txn_id=?", (amt, ent[0]["txn_id"]))
+    _sync_loan_status(db, lid)
+    return {"ok": True}
+
+
+@route("POST", r"/api/loans/(?P<id>\d+)/delete")
+def loan_delete(db, params, q, body):
+    """Permanently remove a loan together with all its principal and repayment entries in the cash ledger.
+    The caller must send {"confirm": <loan code>}."""
+    lid = int(params["id"])
+    loan = one(db, "SELECT * FROM loan WHERE loan_id=?", (lid,))
+    if not loan:
+        raise ApiError("loan not found", 404)
+    if body.get("confirm") != loan["loan_code"]:
+        raise ApiError("confirmation does not match the loan code")
+    ids = [r["txn_id"] for r in rows(db, "SELECT txn_id FROM txn WHERE loan_id=?", (lid,))]
+    for tid in ids:
+        db.execute("DELETE FROM courier_remittance WHERE txn_id=?", (tid,))
+        db.execute("DELETE FROM txn WHERE txn_id=?", (tid,))
+    db.execute("DELETE FROM loan WHERE loan_id=?", (lid,))
+    if not one(db, "SELECT 1 AS x FROM loan WHERE party_id=?", (loan["party_id"],)):
+        db.execute("DELETE FROM loan_party WHERE party_id=?", (loan["party_id"],))
+    return {"deleted": loan["loan_code"], "entries_removed": len(ids)}
+
+
 @route("POST", r"/api/loans/(?P<id>\d+)/repay")
 def loan_repay(db, params, q, body):
     need(body, "amount")
@@ -1710,8 +1999,8 @@ def parse_with_gemini(text, products):
     plist = "\n".join(f"{p['product_id']} = {p['name']}" for p in products)
     prompt = ("Extract one record per customer from the order messages below (they may be copied from WhatsApp; ignore timestamps, "
               "sender names and chat noise; a customer is usually separated by a blank line but may not be).\n"
-              "Fields: name; the address as THREE SHORT lines only: address1 = the house name (or house number / shop or building name) only, no street, area or landmark; address2 = the post office name only; "
-              "address3 = the district name only; leave everything else out (state, PIN, name, mobile, payment, street, landmark), use the customer's own words, leave a line empty if it is not written; "
+              "Fields: name (only the customer's own name: never greetings or titles such as Hi, Hello, Hai, Dear, Mam, Madam, Sir, Mr; never the word 'Name'); the address as THREE SHORT lines only: address1 = the house name (or house number / shop or building name) only, no street, area or landmark; address2 = the post office name only; "
+              "address3 = the district name only; leave everything else out (state, PIN, name, mobile, payment, street, landmark), use the customer's own words, leave a line empty if it is not written. IMPORTANT: if the name or address is written in Malayalam (or any other Indian script) output it in English letters (translate or transliterate it, e.g. house name, post office and district names as they are spelled in English on India Post), never in Malayalam script; "
               "city (the post office / city / town name only if it is clearly written as such, else empty); state (only if the state name is written, else empty); "
               "pincode (6 digits, as text); mobile (10-digit Indian mobile, digits only, no +91 or 0); "
               "payment_method: COD only if the message says COD / cash on delivery; PREPAID only if it says prepaid / paid / gpay / already paid; otherwise null (do NOT assume); "
@@ -1791,6 +2080,21 @@ def parse_locally(text):
     return res
 
 
+GREETING_RE = re.compile(r"(?i)\b(?:hi+|hello+|hey|hai+|dear|namaskaram|namaste|good\s*(?:morning|afternoon|evening|night)|ma['\u2019]?a?m|madam|maam|mam|sir|sirs|her|his|please|pls)\b")
+
+
+def clean_name(text):
+    """A customer name without greeting or title words that sneak in from chat (Hi, Hello, Mam, Sir, Dear ...) and without a 'Name :' label."""
+    t = re.sub(r"(?i)^\W*(?:my\s+)?(?:customer\s+)?name\s*(?:is)?\s*[:\-\u2013]?\s*", "", str(text or "").strip())
+    t = re.sub(r"[\u200b-\u200f\u202a-\u202e\ufeff]", "", t)
+    t = GREETING_RE.sub(" ", t)
+    t = re.sub(r"\s+", " ", t).strip(" ,.:;-\u2013\n\t")
+    return t
+
+
+INDIC_RE = re.compile(r"[\u0900-\u0DFF]")   # Devanagari ... Sinhala: Malayalam, Tamil, Hindi etc.
+
+
 def normalize_rows(db, parsed, products):
     """Clean parsed/imported order rows and add warning flags. Used by Paste orders and CSV/Excel import."""
     by_name = {re.sub(r"\s+", " ", p["name"]).strip().lower(): p["product_id"] for p in products}
@@ -1818,8 +2122,11 @@ def normalize_rows(db, parsed, products):
                 flags.append("unknown product '" + text[:30] + "'")
         svc_text = re.sub(r"[^a-z]", "", str(r.get("service") or "").lower())
         service_id = services.get(svc_text) if svc_text else None
-        if not str(r.get("name") or "").strip():
+        r = dict(r, name=clean_name(r.get("name")))
+        if not r["name"]:
             flags.append("name missing")
+        if INDIC_RE.search(" ".join(str(x or "") for x in (r["name"], addr1, addr2, addr3, r.get("city")))):
+            flags.append("not in English: translate the name / address")
         if not pay:
             flags.append("payment not stated")
         if pid is None and not text:
